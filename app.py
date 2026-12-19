@@ -11,7 +11,8 @@ import random
 import re
 import secrets
 import socket
-from datetime import date, datetime, timedelta
+from collections import defaultdict, deque
+from datetime import date, datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
 from typing import Any, Callable
@@ -47,18 +48,82 @@ app = Flask(
 )
 app.config["JSON_SORT_KEYS"] = False
 app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
+app.config["MAX_CONTENT_LENGTH"] = 8 * 1024 * 1024  # 8 MB cap
+
+_AUTH_RATE_BUCKETS: dict[str, deque[float]] = defaultdict(deque)
+AUTH_RATE_WINDOW_SEC = 300
+AUTH_RATE_MAX_ATTEMPTS = 20
+SESSION_TTL_DAYS = 30
+
+
+def check_auth_rate_limit(scope: str) -> bool:
+    """Return True if client IP is allowed, False when rate-limited."""
+    import time
+
+    ip = (request.headers.get("X-Forwarded-For") or request.remote_addr or "unknown").split(",")[0].strip()
+    key = f"{scope}:{ip}"
+    now = time.monotonic()
+    bucket = _AUTH_RATE_BUCKETS[key]
+    while bucket and (now - bucket[0]) > AUTH_RATE_WINDOW_SEC:
+        bucket.popleft()
+    if len(bucket) >= AUTH_RATE_MAX_ATTEMPTS:
+        return False
+    bucket.append(now)
+    return True
+
+
+def clamp_float(val: Any, low: float, high: float, default: float) -> float:
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return default
+    if math.isnan(num) or math.isinf(num):
+        return default
+    return max(low, min(high, num))
+
+
+def safe_csv_cell(val: Any) -> Any:
+    """Prevent spreadsheet formula injection in exported CSV cells."""
+    if isinstance(val, str) and val.startswith(("=", "+", "-", "@", "\t", "\r")):
+        return "'" + val
+    return val
+
+
+@app.after_request
+def add_security_headers(resp: Response) -> Response:
+    """Apply baseline security headers to HTML and API responses."""
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    resp.headers.setdefault("Permissions-Policy", "camera=(self), bluetooth=(self), geolocation=()")
+    if request.path.startswith("/api/"):
+        resp.headers["Cache-Control"] = "no-store, private"
+    return resp
+
+
+@app.errorhandler(413)
+def handle_payload_too_large(_err: Any) -> Any:
+    return jsonify({"error": "Request payload exceeds 8 MB limit"}), 413
+
+
+@app.errorhandler(500)
+def handle_server_error(_err: Any) -> Any:
+    if request.path.startswith("/api/"):
+        return jsonify({"error": "Internal server error"}), 500
+    return "Internal server error", 500
 
 
 def get_bearer_token() -> str | None:
-    """Extract bearer token from Authorization header or query/cookie fallback."""
+    """Extract bearer token strictly from Authorization header (never URL query)."""
     auth_header = request.headers.get("Authorization", "")
     if auth_header.startswith("Bearer "):
-        return auth_header[7:].strip()
-    return request.args.get("token") or None
+        token = auth_header[7:].strip()
+        return token or None
+    return None
 
 
 def require_auth(fn: Callable[..., Any]) -> Callable[..., Any]:
-    """Protect API routes and record active device heartbeat."""
+    """Protect API routes, enforce 30-day session TTL, and record device heartbeat."""
 
     @wraps(fn)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
@@ -68,7 +133,7 @@ def require_auth(fn: Callable[..., Any]) -> Callable[..., Any]:
         with db.get_conn() as conn:
             row = conn.execute(
                 """
-                SELECT s.token, s.user_id, s.device_name, s.platform, u.email, u.name
+                SELECT s.token, s.user_id, s.device_name, s.platform, s.created_at, u.email, u.name
                 FROM sessions s
                 JOIN users u ON u.id = s.user_id
                 WHERE s.token = ?
@@ -77,6 +142,16 @@ def require_auth(fn: Callable[..., Any]) -> Callable[..., Any]:
             ).fetchone()
             if not row:
                 return jsonify({"error": "Invalid or expired session"}), 401
+            try:
+                created_dt = datetime.fromisoformat(row["created_at"])
+                if created_dt.tzinfo is None:
+                    created_dt = created_dt.replace(tzinfo=timezone.utc)
+                if (datetime.now(timezone.utc) - created_dt) > timedelta(days=SESSION_TTL_DAYS):
+                    conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
+                    conn.commit()
+                    return jsonify({"error": "Session expired; please sign in again"}), 401
+            except ValueError:
+                pass
             conn.execute(
                 "UPDATE sessions SET last_seen = ? WHERE token = ?",
                 (db.utc_now_iso(), token),
@@ -154,14 +229,16 @@ def pwa_manifest() -> Any:
 
 @app.route("/api/auth/register", methods=["POST"])
 def register() -> Any:
+    if not check_auth_rate_limit("register"):
+        return jsonify({"error": "Too many registration attempts. Please wait a few minutes."}), 429
     data = request.get_json(silent=True) or {}
     email = (data.get("email") or "").strip().lower()
-    name = (data.get("name") or "").strip() or "Athlete"
+    name = (data.get("name") or "").strip()[:60] or "Athlete"
     password = data.get("password") or ""
-    if not email or "@" not in email:
+    if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
         return jsonify({"error": "Valid email is required"}), 400
-    if len(password) < 4:
-        return jsonify({"error": "Password must be at least 4 characters"}), 400
+    if len(password) < 6:
+        return jsonify({"error": "Password must be at least 6 characters"}), 400
 
     now_iso = db.utc_now_iso()
     pw_hash, salt = db.hash_password(password)
@@ -222,9 +299,13 @@ def register() -> Any:
 
 @app.route("/api/auth/login", methods=["POST"])
 def login() -> Any:
+    if not check_auth_rate_limit("login"):
+        return jsonify({"error": "Too many sign-in attempts. Please wait a few minutes."}), 429
     data = request.get_json(silent=True) or {}
     email = (data.get("email") or "").strip().lower()
     password = data.get("password") or ""
+    if not email or not password:
+        return jsonify({"error": "Email and password are required"}), 400
 
     with db.get_conn() as conn:
         user = conn.execute(
@@ -268,6 +349,16 @@ def login() -> Any:
 def logout() -> Any:
     with db.get_conn() as conn:
         conn.execute("DELETE FROM sessions WHERE token = ?", (g.user["token"],))
+        conn.commit()
+    return jsonify({"ok": True})
+
+
+@app.route("/api/auth/logout-all", methods=["POST"])
+@require_auth
+def logout_all() -> Any:
+    """Revoke every active session token for the signed-in account."""
+    with db.get_conn() as conn:
+        conn.execute("DELETE FROM sessions WHERE user_id = ?", (g.user["user_id"],))
         conn.commit()
     return jsonify({"ok": True})
 
@@ -366,14 +457,20 @@ def profile_endpoint() -> Any:
             conn.execute("SELECT * FROM profiles WHERE user_id = ?", (user_id,)).fetchone()
         )
 
-        age = int(data.get("age", existing["age"]))
+        age = int(round(clamp_float(data.get("age", existing["age"]), 10, 120, float(existing["age"]))))
         gender = data.get("gender", existing["gender"])
-        height_cm = float(data.get("height_cm", existing["height_cm"]))
-        weight_kg = float(data.get("weight_kg", existing["weight_kg"]))
-        target_weight_kg = float(data.get("target_weight_kg", existing["target_weight_kg"]))
+        if gender not in ("male", "female", "other"):
+            gender = existing["gender"]
+        height_cm = round(clamp_float(data.get("height_cm", existing["height_cm"]), 80, 260, float(existing["height_cm"])), 1)
+        weight_kg = round(clamp_float(data.get("weight_kg", existing["weight_kg"]), 20, 350, float(existing["weight_kg"])), 1)
+        target_weight_kg = round(clamp_float(data.get("target_weight_kg", existing["target_weight_kg"]), 20, 350, float(existing["target_weight_kg"])), 1)
         activity_level = data.get("activity_level", existing["activity_level"])
+        if activity_level not in ("sedentary", "light", "moderate", "active", "athlete"):
+            activity_level = existing["activity_level"]
         goal = data.get("goal", existing["goal"])
-        steps_target = int(data.get("steps_target", existing["steps_target"]))
+        if goal not in ("lose", "lean_lose", "maintain", "gain"):
+            goal = existing["goal"]
+        steps_target = int(round(clamp_float(data.get("steps_target", existing["steps_target"]), 500, 100000, float(existing["steps_target"]))))
 
         if data.get("recalculate", True):
             calc = db.calculate_targets(
@@ -385,11 +482,11 @@ def profile_endpoint() -> Any:
             fat_g = calc["fat_g"]
             water_ml_target = calc["water_ml_target"]
         else:
-            daily_calories = int(data.get("daily_calories", existing["daily_calories"]))
-            protein_g = int(data.get("protein_g", existing["protein_g"]))
-            carbs_g = int(data.get("carbs_g", existing["carbs_g"]))
-            fat_g = int(data.get("fat_g", existing["fat_g"]))
-            water_ml_target = int(data.get("water_ml_target", existing["water_ml_target"]))
+            daily_calories = int(round(clamp_float(data.get("daily_calories", existing["daily_calories"]), 800, 12000, float(existing["daily_calories"]))))
+            protein_g = int(round(clamp_float(data.get("protein_g", existing["protein_g"]), 20, 600, float(existing["protein_g"]))))
+            carbs_g = int(round(clamp_float(data.get("carbs_g", existing["carbs_g"]), 0, 1200, float(existing["carbs_g"]))))
+            fat_g = int(round(clamp_float(data.get("fat_g", existing["fat_g"]), 10, 400, float(existing["fat_g"]))))
+            water_ml_target = int(round(clamp_float(data.get("water_ml_target", existing["water_ml_target"]), 500, 10000, float(existing["water_ml_target"]))))
 
         api_key = existing["openrouter_api_key"]
         if "openrouter_api_key" in data and data["openrouter_api_key"] is not None:
@@ -2731,7 +2828,7 @@ def export_foods_csv() -> Any:
     writer = csv.writer(out)
     writer.writerow(cols)
     for r in rows:
-        writer.writerow([r[c] for c in cols])
+        writer.writerow([safe_csv_cell(r[c]) for c in cols])
 
     return Response(
         out.getvalue(),

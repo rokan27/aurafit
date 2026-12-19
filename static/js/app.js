@@ -201,6 +201,14 @@
       } catch {}
       signOutLocal();
     });
+
+    $("#logout-all-btn")?.addEventListener("click", async () => {
+      try {
+        await api("/api/auth/logout-all", { method: "POST" });
+      } catch {}
+      signOutLocal();
+      showToast("Signed out across all connected devices");
+    });
   }
 
   // -------------------------

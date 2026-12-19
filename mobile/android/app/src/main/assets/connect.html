@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Connect AuraFit Mobile</title>
+  <title>AuraFit Mobile Launcher</title>
   <style>
     body {
       margin: 0;
@@ -17,7 +17,7 @@
     }
     .card {
       width: 100%;
-      max-width: 400px;
+      max-width: 420px;
       background: #14161a;
       border: 1px solid #262930;
       border-radius: 20px;
@@ -34,7 +34,7 @@
       margin-bottom: 10px;
     }
     h1 { margin: 0 0 8px; font-size: 22px; }
-    p { margin: 0 0 16px; color: #9ca3af; font-size: 14px; line-height: 1.45; }
+    p { margin: 0 0 14px; color: #9ca3af; font-size: 14px; line-height: 1.45; }
     label { display: block; font-size: 13px; color: #cbd5e1; margin-bottom: 6px; }
     input {
       width: 100%;
@@ -52,10 +52,25 @@
       padding: 13px;
       border: 0;
       border-radius: 12px;
-      background: #10b981;
-      color: #06281e;
       font-weight: 700;
       font-size: 15px;
+      cursor: pointer;
+    }
+    .btn-primary {
+      background: #10b981;
+      color: #06281e;
+      margin-bottom: 12px;
+    }
+    .btn-secondary {
+      background: #1e293b;
+      color: #f8fafc;
+      border: 1px solid #334155;
+    }
+    .divider {
+      text-align: center;
+      color: #64748b;
+      font-size: 12px;
+      margin: 14px 0;
     }
     .err {
       display: none;
@@ -72,12 +87,16 @@
 <body>
   <div class="card">
     <span class="badge">AuraFit Android</span>
-    <h1>Connect to AuraFit Server</h1>
-    <p>Start <code>python app.py</code> on your PC (same Wi-Fi) or enter your hosted AuraFit URL below to sync meals, BMI, watch stats &amp; AI insights.</p>
-    <div id="err-box" class="err">Could not reach the saved AuraFit server. Verify your PC/server IP &amp; port 5050, then connect again.</div>
-    <label for="server-url">AuraFit Server URL</label>
+    <h1>Choose Launch Mode</h1>
+    <p>Use AuraFit <strong>directly on your phone</strong> with zero setup, or link your PC/Cloud server for live multi-device sync.</p>
+    <button id="offline-btn" class="btn-primary" type="button">Use Offline on Phone (No Server Needed)</button>
+
+    <div class="divider">— OR SYNC WITH YOUR SERVER —</div>
+
+    <div id="err-box" class="err">Could not reach the saved AuraFit server. Check your server URL, or tap Use Offline above.</div>
+    <label for="server-url">AuraFit Sync Server URL (e.g. http://192.168.1.5:5050)</label>
     <input id="server-url" type="url" placeholder="http://192.168.1.5:5050" />
-    <button id="connect-btn" type="button">Connect &amp; Launch AuraFit</button>
+    <button id="connect-btn" class="btn-secondary" type="button">Connect to Sync Server</button>
   </div>
   <script>
     const params = new URLSearchParams(location.search);
@@ -88,6 +107,13 @@
     if (window.AuraFitNative && AuraFitNative.getSavedUrl) {
       input.value = AuraFitNative.getSavedUrl() || "http://192.168.1.5:5050";
     }
+    document.getElementById("offline-btn").addEventListener("click", () => {
+      if (window.AuraFitNative && AuraFitNative.launchOfflineMode) {
+        AuraFitNative.launchOfflineMode();
+      } else {
+        location.href = "www/index.html";
+      }
+    });
     document.getElementById("connect-btn").addEventListener("click", () => {
       const val = input.value.trim();
       if (!val) return;
