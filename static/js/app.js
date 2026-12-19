@@ -1136,7 +1136,7 @@
     }
     return new Promise((resolve) => {
       const s = document.createElement("script");
-      s.src = "https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js";
+      s.src = location.protocol === "file:" ? "./static/vendor/zxing.min.js" : "/static/vendor/zxing.min.js";
       s.async = true;
       s.onload = () => resolve(true);
       s.onerror = () => resolve(false);

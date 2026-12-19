@@ -41,36 +41,40 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build multi-ABI Release APKs (arm64-v8a, armeabi-v7a, x86_64, universal)
-        run: gradle -p mobile/android assembleRelease --no-daemon
+      - name: Build multi-ABI Release APKs & Play Store AAB
+        run: gradle -p mobile/android assembleRelease bundleRelease --no-daemon
 
-      - name: Stage friendly APK filenames
+      - name: Stage friendly APK & AAB filenames
         run: |
           mkdir -p dist-apks
           OUT_DIR="mobile/android/app/build/outputs/apk/release"
+          AAB_DIR="mobile/android/app/build/outputs/bundle/release"
           ls -la "$OUT_DIR"
+          ls -la "$AAB_DIR" || true
           cp "$OUT_DIR"/app-arm64-v8a-release*.apk dist-apks/AuraFit-arm64-v8a.apk
           cp "$OUT_DIR"/app-armeabi-v7a-release*.apk dist-apks/AuraFit-armeabi-v7a.apk
           cp "$OUT_DIR"/app-x86_64-release*.apk dist-apks/AuraFit-x86_64.apk
           cp "$OUT_DIR"/app-universal-release*.apk dist-apks/AuraFit-universal.apk
+          cp "$AAB_DIR"/app-release.aab dist-apks/AuraFit-PlayStore.aab
           ls -lh dist-apks
 
-      - name: Upload APK build artifacts
+      - name: Upload APK & AAB build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: aurafit-android-apks
-          path: dist-apks/*.apk
+          path: dist-apks/*
 
-      - name: Publish Multi-ABI APKs to GitHub Release
+      - name: Publish Multi-ABI APKs & Play Store AAB to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release delete mobile-latest -y || true
           git push origin :refs/tags/mobile-latest || true
-          gh release create mobile-latest dist-apks/*.apk \
-            --title "AuraFit Mobile APKs (arm64-v8a, armeabi-v7a, x86_64, Universal)" \
-            --notes "Ready-to-install Android APKs (Android 5.0+ / API 21+) with built-in Offline Standalone Mode AND PC/Cloud Sync Server support:
-          - **AuraFit-universal.apk** — Works on all Android devices (easiest choice if unsure)
-          - **AuraFit-arm64-v8a.apk** — Modern 64-bit Android phones (smallest 64-bit APK)
+          gh release create mobile-latest dist-apks/* \
+            --title "AuraFit Mobile APKs & Play Store Bundle (v2.1.0)" \
+            --notes "Ready-to-install Android APKs (Android 6.0+ / Material 3 + Offline Standalone Mode + Sync):
+          - **AuraFit-universal.apk** — Works on all Android devices (easiest choice)
+          - **AuraFit-arm64-v8a.apk** — Modern 64-bit Android phones
           - **AuraFit-armeabi-v7a.apk** — 32-bit ARM Android phones
-          - **AuraFit-x86_64.apk** — Android emulators / Chromebooks / Intel tablets"
+          - **AuraFit-x86_64.apk** — Android emulators / Chromebooks / Intel tablets
+          - **AuraFit-PlayStore.aab** — Android App Bundle for Google Play Console"

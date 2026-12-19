@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -35,7 +36,9 @@ def main() -> None:
     html = html.replace('href="/manifest.json"', 'href="./static/manifest.json"')
     html = html.replace('href="/static/', 'href="./static/')
     html = html.replace('src="/static/', 'src="./static/')
-    html = html.replace("?v=9", "")
+    html = re.sub(r"\?v=\d+", "", html)
+    # Remove Google Fonts preconnect/link in offline bundle so zero offline network lag
+    html = re.sub(r'<link[^>]+fonts\.(?:googleapis|gstatic)\.com[^>]*>\s*', "", html)
     html = html.replace(
         '<script src="./static/js/app.js" defer></script>',
         '<script src="./curated-foods.js" defer></script>\n'

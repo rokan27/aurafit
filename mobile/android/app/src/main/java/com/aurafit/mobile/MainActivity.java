@@ -1,12 +1,15 @@
 package com.aurafit.mobile;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
-import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.ViewGroup;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
@@ -16,27 +19,66 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+
+import androidx.activity.OnBackPressedCallback;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
+import androidx.core.graphics.Insets;
+import androidx.core.splashscreen.SplashScreen;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
 import java.util.ArrayList;
 import java.util.List;
 
-public class MainActivity extends Activity {
+public class MainActivity extends AppCompatActivity {
 
     private static final String PREFS = "aurafit_prefs";
     private static final String KEY_SERVER_URL = "server_url";
-    private static final String KEY_OFFLINE_MODE = "offline_mode";
+    private static final String KEY_SYNC_ENABLED = "sync_enabled";
     private static final int FILE_CHOOSER_REQ = 1001;
+    private static final int CAMERA_PERM_REQ = 1002;
 
     private WebView webView;
+    private SwipeRefreshLayout swipeRefresh;
     private ValueCallback<Uri[]> filePathCallback;
+    private PermissionRequest pendingWebPermission;
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        SplashScreen.installSplashScreen(this);
         super.onCreate(savedInstanceState);
 
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#0B0C0E"));
+
+        swipeRefresh = new SwipeRefreshLayout(this);
+        swipeRefresh.setColorSchemeColors(Color.parseColor("#10B981"));
+
         webView = new WebView(this);
-        setContentView(webView);
+        swipeRefresh.addView(webView, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+        root.addView(swipeRefresh, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+        setContentView(root);
+
+        // Ensure Android status bar and gesture nav bar never overlap web content/modals
+        ViewCompat.setOnApplyWindowInsetsListener(root, (v, windowInsets) -> {
+            Insets insets = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars());
+            v.setPadding(insets.left, insets.top, insets.right, insets.bottom);
+            return WindowInsetsCompat.CONSUMED;
+        });
+
+        swipeRefresh.setOnChildScrollUpCallback((parent, child) -> webView.getScrollY() > 0);
+        swipeRefresh.setOnRefreshListener(() -> webView.reload());
 
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -46,7 +88,10 @@ public class MainActivity extends Activity {
         settings.setAllowFileAccessFromFileURLs(false);
         settings.setAllowUniversalAccessFromFileURLs(false);
         settings.setMediaPlaybackRequiresUserGesture(false);
-        settings.setUserAgentString(settings.getUserAgentString() + " AuraFit-Android/2.0");
+        settings.setSupportZoom(false);
+        settings.setBuiltInZoomControls(false);
+        settings.setDisplayZoomControls(false);
+        settings.setUserAgentString(settings.getUserAgentString() + " AuraFit-Android/2.1");
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         }
@@ -54,6 +99,11 @@ public class MainActivity extends Activity {
         webView.addJavascriptInterface(new AuraFitBridge(), "AuraFitNative");
 
         webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                swipeRefresh.setRefreshing(false);
+            }
+
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
@@ -66,6 +116,7 @@ public class MainActivity extends Activity {
 
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                swipeRefresh.setRefreshing(false);
                 if (request != null && request.isForMainFrame()) {
                     Uri url = request.getUrl();
                     if (url != null && !"file".equalsIgnoreCase(url.getScheme())) {
@@ -85,10 +136,20 @@ public class MainActivity extends Activity {
                             allowed.add(res);
                         }
                     }
-                    if (!allowed.isEmpty()) {
+                    if (allowed.isEmpty()) {
+                        request.deny();
+                        return;
+                    }
+                    if (ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.CAMERA)
+                            == PackageManager.PERMISSION_GRANTED) {
                         request.grant(allowed.toArray(new String[0]));
                     } else {
-                        request.deny();
+                        pendingWebPermission = request;
+                        ActivityCompat.requestPermissions(
+                                MainActivity.this,
+                                new String[]{Manifest.permission.CAMERA},
+                                CAMERA_PERM_REQ
+                        );
                     }
                 });
             }
@@ -113,20 +174,42 @@ public class MainActivity extends Activity {
             }
         });
 
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                if (webView != null && webView.canGoBack()) {
+                    webView.goBack();
+                } else {
+                    setEnabled(false);
+                    getOnBackPressedDispatcher().onBackPressed();
+                }
+            }
+        });
+
+        // Launch directly into AuraFit Standalone Mode on first open (no IP roadblock!)
         SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
-        boolean offlineMode = prefs.getBoolean(KEY_OFFLINE_MODE, false);
+        boolean syncEnabled = prefs.getBoolean(KEY_SYNC_ENABLED, false);
         String savedUrl = prefs.getString(KEY_SERVER_URL, "");
-        if (offlineMode) {
-            webView.loadUrl("file:///android_asset/www/index.html");
-        } else if (savedUrl != null && !savedUrl.trim().isEmpty()) {
+        if (syncEnabled && savedUrl != null && !savedUrl.trim().isEmpty()) {
             String normalized = normalizeServerUrl(savedUrl);
             if (normalized != null) {
                 webView.loadUrl(normalized);
-            } else {
-                loadConnectScreen(false);
+                return;
             }
-        } else {
-            loadConnectScreen(false);
+        }
+        webView.loadUrl("file:///android_asset/www/index.html");
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == CAMERA_PERM_REQ && pendingWebPermission != null) {
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                pendingWebPermission.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
+            } else {
+                pendingWebPermission.deny();
+            }
+            pendingWebPermission = null;
         }
     }
 
@@ -164,15 +247,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    @Override
-    public void onBackPressed() {
-        if (webView != null && webView.canGoBack()) {
-            webView.goBack();
-        } else {
-            super.onBackPressed();
-        }
-    }
-
     private class AuraFitBridge {
         @JavascriptInterface
         public String getSavedUrl() {
@@ -187,7 +261,7 @@ public class MainActivity extends Activity {
             }
             getSharedPreferences(PREFS, MODE_PRIVATE)
                     .edit()
-                    .putBoolean(KEY_OFFLINE_MODE, false)
+                    .putBoolean(KEY_SYNC_ENABLED, true)
                     .putString(KEY_SERVER_URL, rawUrl.trim())
                     .apply();
             runOnUiThread(() -> webView.loadUrl(normalized));
@@ -197,17 +271,13 @@ public class MainActivity extends Activity {
         public void launchOfflineMode() {
             getSharedPreferences(PREFS, MODE_PRIVATE)
                     .edit()
-                    .putBoolean(KEY_OFFLINE_MODE, true)
+                    .putBoolean(KEY_SYNC_ENABLED, false)
                     .apply();
             runOnUiThread(() -> webView.loadUrl("file:///android_asset/www/index.html"));
         }
 
         @JavascriptInterface
         public void openServerSetup() {
-            getSharedPreferences(PREFS, MODE_PRIVATE)
-                    .edit()
-                    .putBoolean(KEY_OFFLINE_MODE, false)
-                    .apply();
             runOnUiThread(() -> loadConnectScreen(false));
         }
     }

@@ -10,29 +10,29 @@
     "saturated_fat_g"
   ];
   const RDA = {
-    vitamin_a_mcg: [900, "mcg", "Vitamin A", null],
-    vitamin_c_mg: [90, "mg", "Vitamin C", 2000],
-    vitamin_d_mcg: [15, "mcg", "Vitamin D", 100],
-    vitamin_e_mg: [15, "mg", "Vitamin E", 1000],
-    vitamin_k_mcg: [120, "mcg", "Vitamin K", null],
-    vitamin_b1_mg: [1.2, "mg", "Vitamin B1", null],
-    vitamin_b2_mg: [1.3, "mg", "Vitamin B2", null],
-    vitamin_b3_mg: [16, "mg", "Vitamin B3", 35],
-    vitamin_b6_mg: [1.7, "mg", "Vitamin B6", 100],
-    vitamin_b9_mcg: [400, "mcg", "Folate (B9)", 1000],
-    vitamin_b12_mcg: [2.4, "mcg", "Vitamin B12", null],
-    iron_mg: [18, "mg", "Iron", 45],
-    calcium_mg: [1000, "mg", "Calcium", 2500],
-    magnesium_mg: [400, "mg", "Magnesium", null],
-    zinc_mg: [11, "mg", "Zinc", 40],
-    potassium_mg: [3500, "mg", "Potassium", null],
-    sodium_mg: [2300, "mg", "Sodium", 2300],
-    phosphorus_mg: [700, "mg", "Phosphorus", 4000],
-    selenium_mcg: [55, "mcg", "Selenium", 400],
-    sugar_g: [50, "g", "Added/Total Sugar", 50],
-    caffeine_mg: [400, "mg", "Caffeine", 400],
-    cholesterol_mg: [300, "mg", "Cholesterol", 300],
-    saturated_fat_g: [22, "g", "Saturated Fat", 22],
+    vitamin_a_mcg: [900, "mcg", "Vitamin A", null, "goal"],
+    vitamin_c_mg: [90, "mg", "Vitamin C", 2000, "goal"],
+    vitamin_d_mcg: [15, "mcg", "Vitamin D", 100, "goal"],
+    vitamin_e_mg: [15, "mg", "Vitamin E", 1000, "goal"],
+    vitamin_k_mcg: [120, "mcg", "Vitamin K", null, "goal"],
+    vitamin_b1_mg: [1.2, "mg", "Vitamin B1", null, "goal"],
+    vitamin_b2_mg: [1.3, "mg", "Vitamin B2", null, "goal"],
+    vitamin_b3_mg: [16, "mg", "Vitamin B3", 35, "goal"],
+    vitamin_b6_mg: [1.7, "mg", "Vitamin B6", 100, "goal"],
+    vitamin_b9_mcg: [400, "mcg", "Folate (B9)", 1000, "goal"],
+    vitamin_b12_mcg: [2.4, "mcg", "Vitamin B12", null, "goal"],
+    iron_mg: [18, "mg", "Iron", 45, "goal"],
+    calcium_mg: [1000, "mg", "Calcium", 2500, "goal"],
+    magnesium_mg: [400, "mg", "Magnesium", null, "goal"],
+    zinc_mg: [11, "mg", "Zinc", 40, "goal"],
+    potassium_mg: [3500, "mg", "Potassium", null, "goal"],
+    sodium_mg: [2300, "mg", "Sodium", 2300, "max"],
+    phosphorus_mg: [700, "mg", "Phosphorus", 4000, "goal"],
+    selenium_mcg: [55, "mcg", "Selenium", 400, "goal"],
+    sugar_g: [50, "g", "Added/Total Sugar", 50, "max"],
+    caffeine_mg: [400, "mg", "Caffeine", 400, "max"],
+    cholesterol_mg: [300, "mg", "Cholesterol", 300, "max"],
+    saturated_fat_g: [22, "g", "Saturated Fat", 22, "max"],
   };
 
   function todayIso(offsetDays = 0) {
@@ -76,8 +76,8 @@
     const demoTargets = calcTargets(21, "male", 174, 72.4, "moderate", "lean_lose");
     const curated = window.AURAFIT_CURATED_FOODS || [];
     const sampleFood = (idx, slot, offset) => {
-      const f = curated[idx % Math.max(1, curated.length)] || { food_name: "Paneer Bhurji", serving: "150 g", calories: 280, protein_g: 18, carbs_g: 6, fat_g: 20, fiber_g: 1 };
-      return Object.assign({ id: Math.floor(Math.random() * 1e9), user_id: 1, log_date: todayIso(offset), meal_type: slot, source: "curated", is_favorite: offset === 0 ? 1 : 0 }, f);
+      const f = curated[idx % Math.max(1, curated.length)] || { name: "Paneer Bhurji", serving: "150 g", calories: 280, protein_g: 18, carbs_g: 6, fat_g: 20, fiber_g: 1 };
+      return Object.assign({ id: Math.floor(Math.random() * 1e9), user_id: 1, log_date: todayIso(offset), meal_type: slot, food_name: f.food_name || f.name, source: "curated", is_favorite: offset === 0 ? 1 : 0 }, f);
     };
     const seed = {
       nextId: 100,
@@ -318,14 +318,30 @@
       const micronutrients = [];
       const exceeded_limits = [];
       for (const col of MICRO_COLS) {
-        const [rda, unit, label, ul] = RDA[col];
-        const consumed = Math.round(foods.reduce((s, f) => s + Number(f[col] || 0), 0) * 10) / 10;
-        totals[col] = consumed;
-        const pct = Math.round((consumed / rda) * 100);
-        const exceeded = ul != null && consumed > ul;
-        if (exceeded) exceeded_limits.push({ key: col, label, consumed, limit: ul, unit });
-        micronutrients.push({ key: col, label, consumed, rda, unit, pct, exceeded });
+        const [target, unit, label, ul, kind] = RDA[col];
+        const value = Math.round(foods.reduce((s, f) => s + Number(f[col] || 0), 0) * 10) / 10;
+        totals[col] = value;
+        const pct = Math.round((value / Math.max(0.1, target)) * 100);
+        let status = "low";
+        if (ul != null && value > ul) {
+          status = "over";
+          exceeded_limits.push({
+            key: col, label, value, limit: ul,
+            excess: Math.round((value - ul) * 10) / 10,
+            unit, pct: Math.round((value / ul) * 100), top_sources: []
+          });
+        } else if (kind === "max") {
+          status = pct >= 80 ? "warn" : "optimal";
+        } else {
+          status = pct >= 80 ? "optimal" : (pct >= 40 ? "moderate" : "low");
+        }
+        micronutrients.push({ key: col, label, value, target, upper_limit: ul, unit, kind, status, pct, contributors: [] });
       }
+      const dayMeals = { breakfast: 0, lunch: 0, dinner: 0, snack: 0 };
+      foods.forEach((f) => {
+        const mt = f.meal_type || "snack";
+        dayMeals[mt] = (dayMeals[mt] || 0) + Number(f.calories || 0);
+      });
       const metrics = st.metrics.find((m) => m.user_id === uid && m.log_date === selDate) || { log_date: selDate, water_ml: 0, weight_kg: prof.weight_kg };
       const wearable = st.wearables.find((w) => w.user_id === uid && w.log_date === selDate) || { steps: 0, active_calories: 0, avg_hr: 72, resting_hr: 58, sleep_hours: 7.2, workout_minutes: 0 };
       const timeline = [];
@@ -355,7 +371,7 @@
         selected_date: selDate,
         profile: { ...prof, ...calcBmi(prof.height_cm, prof.weight_kg), has_openrouter_key: false },
         totals, week_totals: totals,
-        meal_calories: { day: { breakfast: 0, lunch: 0, dinner: 0, snack: 0 }, week: { breakfast: 0, lunch: 0, dinner: 0, snack: 0 } },
+        meal_calories: { day: dayMeals, week: dayMeals },
         micronutrients, exceeded_limits, foods, favorites: foods.filter((f) => f.is_favorite),
         metrics, wearable, timeline, heatmap,
         devices: [{ device_name: "Android Offline Mode", platform: "android", last_seen: new Date().toISOString(), is_current: 1 }],

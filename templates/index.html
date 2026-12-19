@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/css/style.css?v=9" />
+  <link rel="stylesheet" href="/static/css/style.css?v=10" />
   <script>
     (function () {
       var saved = localStorage.getItem("aurafit_theme");
@@ -19,9 +19,9 @@
       document.documentElement.setAttribute("data-theme", theme);
     })();
   </script>
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js" async></script>
-  <script src="/static/js/charts.js?v=9" defer></script>
-  <script src="/static/js/app.js?v=9" defer></script>
+  <script src="/static/vendor/chart.umd.min.js" defer></script>
+  <script src="/static/js/charts.js?v=10" defer></script>
+  <script src="/static/js/app.js?v=10" defer></script>
 </head>
 <body>
   <!-- Auth Overlay -->
@@ -1009,7 +1009,7 @@
               </p>
               <div class="btn-group">
                 <button type="button" id="pwa-install-btn" class="btn btn-primary btn-xs">Install Mobile App (PWA)</button>
-                <a class="btn btn-outline btn-xs" href="https://github.com/rokan27/aurafit/releases" target="_blank" rel="noopener">Android APKs (arm64 / armeabi-v7a / x86_64)</a>
+                <a class="btn btn-outline btn-xs" href="https://github.com/rokan27/aurafit/releases/tag/mobile-latest" target="_blank" rel="noopener">Download Android APK / Play Store AAB</a>
               </div>
               <div class="abi-chips-row">
                 <span class="badge-pill">arm64-v8a (64-bit)</span>
