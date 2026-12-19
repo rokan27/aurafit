@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/css/style.css?v=10" />
+  <link rel="stylesheet" href="/static/css/style.css?v=11" />
   <script>
     (function () {
       var saved = localStorage.getItem("aurafit_theme");
@@ -20,8 +20,8 @@
     })();
   </script>
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/js/charts.js?v=10" defer></script>
-  <script src="/static/js/app.js?v=10" defer></script>
+  <script src="/static/js/charts.js?v=11" defer></script>
+  <script src="/static/js/app.js?v=11" defer></script>
 </head>
 <body>
   <!-- Auth Overlay -->
@@ -46,15 +46,15 @@
       <form id="auth-form" class="stack-md">
         <div id="register-name-wrap" class="field hidden">
           <label for="auth-name">Full Name</label>
-          <input id="auth-name" type="text" placeholder="Aarav Sharma" autocomplete="name" />
+          <input id="auth-name" type="text" placeholder="Your Full Name" autocomplete="name" />
         </div>
         <div class="field">
           <label for="auth-email">Email</label>
-          <input id="auth-email" type="email" value="demo@aurafit.app" required autocomplete="email" />
+          <input id="auth-email" type="email" placeholder="you@example.com" required autocomplete="email" />
         </div>
         <div class="field">
           <label for="auth-password">Password</label>
-          <input id="auth-password" type="password" value="demo1234" required autocomplete="current-password" />
+          <input id="auth-password" type="password" placeholder="Minimum 6 characters" required autocomplete="current-password" />
         </div>
         <div class="field">
           <label for="auth-device">Device Name (for Cross-Device Sync)</label>
@@ -64,9 +64,11 @@
         <button type="submit" id="auth-submit-btn" class="btn btn-primary btn-full">Sign In</button>
       </form>
 
-      <div class="demo-hint">
-        <span>Demo account pre-filled with 14 days of meals, smartwatch data &amp; charts:</span>
-        <code>demo@aurafit.app / demo1234</code>
+      <div class="stack-sm">
+        <button type="button" id="guest-login-btn" class="btn btn-outline btn-full">Continue as Guest (24h Temporary)</button>
+        <p class="muted small-note" style="text-align:center;margin:0;">
+          Create your own account to keep history synced permanently, or explore temporarily as a Guest.
+        </p>
       </div>
     </div>
   </section>
@@ -96,6 +98,9 @@
           </button>
           <button class="nav-item" data-view="report">
             <span class="nav-dot"></span> AI Insights
+          </button>
+          <button id="admin-nav-btn" class="nav-item hidden" data-view="admin">
+            <span class="nav-dot"></span> Admin Users
           </button>
         </nav>
       </div>
@@ -992,11 +997,28 @@
                   Restore Backup
                   <input id="import-backup-input" type="file" accept=".json,application/json" class="hidden" />
                 </label>
+                <button type="button" id="account-admin-btn" class="btn btn-outline btn-xs hidden">Admin Users Page</button>
                 <button type="button" id="logout-all-btn" class="btn btn-ghost btn-xs">Sign Out All Devices</button>
               </div>
               <p class="muted small-note">
                 Sign in with the same email on Desktop (<code>python desktop_app.py</code>) and Android Chrome/PWA at the Wi-Fi URL above, or deploy to Render/Supabase for anywhere-sync.
               </p>
+            </article>
+
+            <article id="guest-upgrade-card" class="card hidden">
+              <div class="card-head">
+                <h3>Guest Session (Temporary 24h)</h3>
+                <span class="badge-pill">Guest</span>
+              </div>
+              <p class="muted small-note" style="margin-top:0;">
+                Upgrade your temporary guest session to a permanent account without losing your meals, BMI, or workout history.
+              </p>
+              <form id="upgrade-guest-form" class="form-grid">
+                <div class="field"><label>Full Name</label><input id="upg-name" type="text" placeholder="Your Name" required /></div>
+                <div class="field"><label>Email</label><input id="upg-email" type="email" placeholder="you@example.com" required /></div>
+                <div class="field span-2"><label>Password (min 6 chars)</label><input id="upg-password" type="password" placeholder="Create password" required /></div>
+                <div class="field span-2"><button type="submit" class="btn btn-primary btn-sm">Save Account Permanently</button></div>
+              </form>
             </article>
 
             <article class="card">
@@ -1020,6 +1042,38 @@
             </article>
           </div>
         </div>
+      </section>
+
+      <!-- VIEW 5: ADMIN DASHBOARD -->
+      <section id="view-admin" class="view-section">
+        <div class="watch-kpis num" style="margin-bottom:1rem;">
+          <div class="kpi-mini"><span class="muted">Total Users</span><strong id="admin-total-users">0</strong></div>
+          <div class="kpi-mini"><span class="muted">Permanent</span><strong id="admin-perm-users">0</strong></div>
+          <div class="kpi-mini"><span class="muted">Temp Guests</span><strong id="admin-guest-users">0</strong></div>
+          <div class="kpi-mini"><span class="muted">Active Sessions</span><strong id="admin-active-sessions">0</strong></div>
+        </div>
+
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h3>Admin User Directory</h3>
+              <span class="muted">Monitor registered accounts, guests, BMI, activity &amp; active devices</span>
+            </div>
+            <button type="button" id="admin-refresh-btn" class="btn btn-outline btn-xs">Refresh</button>
+          </div>
+
+          <div class="food-filter-bar" style="grid-template-columns: 1.5fr 1fr;">
+            <input id="admin-search-input" type="search" placeholder="Search by name or email..." />
+            <select id="admin-role-filter" class="compact-select" aria-label="Filter users">
+              <option value="all">All Accounts</option>
+              <option value="permanent">Permanent Only</option>
+              <option value="guest">Guests Only</option>
+              <option value="admin">Admins Only</option>
+            </select>
+          </div>
+
+          <div id="admin-users-list" class="stack-sm"></div>
+        </article>
       </section>
     </main>
 

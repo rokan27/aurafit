@@ -251,6 +251,8 @@ def init_db() -> None:
                 name TEXT NOT NULL,
                 password_hash TEXT NOT NULL,
                 salt TEXT NOT NULL,
+                is_admin INTEGER NOT NULL DEFAULT 0,
+                is_guest INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL
             );
 
@@ -429,6 +431,15 @@ def init_db() -> None:
                     f"ALTER TABLE food_logs ADD COLUMN {col} REAL NOT NULL DEFAULT 0"
                 )
 
+        user_cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(users)").fetchall()
+        }
+        if "is_admin" not in user_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
+        if "is_guest" not in user_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN is_guest INTEGER NOT NULL DEFAULT 0")
+
         prof_cols = {
             row["name"]
             for row in conn.execute("PRAGMA table_info(profiles)").fetchall()
@@ -440,11 +451,12 @@ def init_db() -> None:
         if "onboarding_completed" not in prof_cols:
             conn.execute("ALTER TABLE profiles ADD COLUMN onboarding_completed INTEGER NOT NULL DEFAULT 1")
 
-        existing = conn.execute(
-            "SELECT id FROM users WHERE email = ?", ("demo@aurafit.app",)
-        ).fetchone()
-        if not existing:
-            seed_demo_account(conn)
+        # Remove legacy demo account so users create their own account or use Guest mode
+        conn.execute("DELETE FROM users WHERE email = ?", ("demo@aurafit.app",))
+        admin_email = os.environ.get("AURAFIT_ADMIN_EMAIL", "").strip().lower()
+        if admin_email:
+            conn.execute("UPDATE users SET is_admin = 1 WHERE email = ?", (admin_email,))
+        conn.commit()
         ensure_social_challenges(conn)
 
 

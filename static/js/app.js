@@ -140,12 +140,22 @@
     }
   }
 
+  function refreshRoleVisibility() {
+    const isAdmin = Boolean(state.user?.is_admin && !state.user?.is_guest);
+    const isGuest = Boolean(state.user?.is_guest);
+    $("#admin-nav-btn")?.classList.toggle("hidden", !isAdmin);
+    $("#account-admin-btn")?.classList.toggle("hidden", !isAdmin);
+    $("#guest-upgrade-card")?.classList.toggle("hidden", !isGuest);
+    if (isAdmin) loadAdminUsers();
+  }
+
   function enterApp(platform, onboardingCompleted = true) {
     $("#auth-view").classList.add("hidden");
     $("#app-shell").classList.remove("hidden");
-    $("#platform-badge").textContent = platform.toUpperCase();
+    $("#platform-badge").textContent = state.user?.is_guest ? `${platform.toUpperCase()} GUEST` : platform.toUpperCase();
     $("#greeting-text").textContent = `Welcome, ${state.user?.name || "Athlete"}`;
     $("#date-picker").value = state.selectedDate;
+    refreshRoleVisibility();
     loadDashboard();
     loadSearchFoods("");
     loadReportHistory();
@@ -195,6 +205,49 @@
       }
     });
 
+    $("#guest-login-btn")?.addEventListener("click", async () => {
+      $("#auth-error").classList.add("hidden");
+      const platform = detectClientPlatform();
+      try {
+        const res = await api("/api/auth/guest", {
+          method: "POST",
+          body: JSON.stringify({
+            platform,
+            device_name: $("#auth-device").value.trim() || `Guest ${platform.toUpperCase()}`,
+          }),
+        });
+        state.token = res.token;
+        state.user = res.user;
+        localStorage.setItem("aurafit_token", res.token);
+        showToast("Signed in as temporary 24h Guest");
+        enterApp(res.platform || platform, res.onboarding_completed !== false);
+      } catch (err) {
+        $("#auth-error").textContent = err.message;
+        $("#auth-error").classList.remove("hidden");
+      }
+    });
+
+    $("#upgrade-guest-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        const res = await api("/api/auth/upgrade-guest", {
+          method: "POST",
+          body: JSON.stringify({
+            name: $("#upg-name").value.trim(),
+            email: $("#upg-email").value.trim(),
+            password: $("#upg-password").value,
+          }),
+        });
+        state.user = res.user;
+        $("#greeting-text").textContent = `Welcome, ${state.user.name}`;
+        $("#platform-badge").textContent = detectClientPlatform().toUpperCase();
+        refreshRoleVisibility();
+        showToast("Account saved permanently!");
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
     $("#logout-btn").addEventListener("click", async () => {
       try {
         await api("/api/auth/logout", { method: "POST" });
@@ -225,6 +278,7 @@
       watch: "Fitness & Smartwatch",
       report: "AI Insights & Prep",
       sync: "Account & Sync",
+      admin: "Admin Users Dashboard",
     };
     $("#view-title").textContent = titles[viewId] || "AuraFit";
     $$(".view-section").forEach((s) => s.classList.toggle("active", s.id === `view-${viewId}`));
@@ -240,6 +294,9 @@
     }
     if (viewId === "watch" && state.dashboard) {
       AuraCharts.renderAllCharts(state.dashboard.timeline, state.dashboard.profile);
+    }
+    if (viewId === "admin") {
+      loadAdminUsers();
     }
   }
 
@@ -844,17 +901,18 @@
         remaining_kcal: String(remKcal),
       });
       const data = await api(`/api/foods/search?${params.toString()}`);
-      if (!data.results.length) {
+      const results = Array.isArray(data?.results) ? data.results : (Array.isArray(data?.items) ? data.items : []);
+      if (!results.length) {
         wrap.innerHTML = `<p class="muted">No matches found. Try "+ Custom" to add your own.</p>`;
         return;
       }
-      wrap.innerHTML = data.results
+      wrap.innerHTML = results
         .map(
           (item, idx) => `
         <div class="food-result-item">
           <div>
-            <strong>${escapeHtml(item.name)}</strong>
-            <div class="food-meta num">${escapeHtml(item.serving)} · ${item.calories} kcal · P ${item.protein_g}g · C ${item.carbs_g}g · F ${item.fat_g}g${item.caffeine_mg ? ` · Caf ${item.caffeine_mg}mg` : ""}${item.vitamin_c_mg ? ` · VitC ${item.vitamin_c_mg}mg` : ""} · <em>${escapeHtml(item.source)}</em></div>
+            <strong>${escapeHtml(item.name || item.food_name)}</strong>
+            <div class="food-meta num">${escapeHtml(item.serving)} · ${item.calories} kcal · P ${item.protein_g}g · C ${item.carbs_g}g · F ${item.fat_g}g${item.caffeine_mg ? ` · Caf ${item.caffeine_mg}mg` : ""}${item.vitamin_c_mg ? ` · VitC ${item.vitamin_c_mg}mg` : ""} · <em>${escapeHtml(item.source || "curated")}</em></div>
           </div>
           <button type="button" class="btn btn-outline btn-xs" data-add-idx="${idx}">+ Add</button>
         </div>`
@@ -862,7 +920,7 @@
         .join("");
       wrap.querySelectorAll("[data-add-idx]").forEach((btn) => {
         btn.addEventListener("click", () => {
-          const item = data.results[Number(btn.dataset.addIdx)];
+          const item = results[Number(btn.dataset.addIdx)];
           openPortionModal(item);
         });
       });
@@ -2588,6 +2646,96 @@
     $("#ob-finish-btn")?.addEventListener("click", () => submitOnboarding(false));
     $("#ob-skip-btn")?.addEventListener("click", () => submitOnboarding(true));
     $("#rerun-onboarding-btn")?.addEventListener("click", () => openOnboardingModal(state.dashboard?.profile));
+    bindAdminEvents();
+  }
+
+  // -------------------------
+  // Admin Dashboard (Users Directory)
+  // -------------------------
+
+  async function loadAdminUsers() {
+    if (!state.user?.is_admin || state.user?.is_guest) return;
+    const listEl = $("#admin-users-list");
+    if (!listEl) return;
+    const q = $("#admin-search-input")?.value.trim() || "";
+    const flt = $("#admin-role-filter")?.value || "all";
+    try {
+      const data = await api(`/api/admin/users?q=${encodeURIComponent(q)}&filter=${encodeURIComponent(flt)}`);
+      const st = data.stats || {};
+      if ($("#admin-total-users")) $("#admin-total-users").textContent = st.total_users ?? 0;
+      if ($("#admin-perm-users")) $("#admin-perm-users").textContent = st.permanent_users ?? 0;
+      if ($("#admin-guest-users")) $("#admin-guest-users").textContent = st.guest_users ?? 0;
+      if ($("#admin-active-sessions")) $("#admin-active-sessions").textContent = st.active_sessions ?? 0;
+
+      const users = data.users || [];
+      if (!users.length) {
+        listEl.innerHTML = `<p class="muted">No matching users found.</p>`;
+        return;
+      }
+      listEl.innerHTML = users
+        .map((u) => {
+          const role = u.is_admin ? "Admin" : u.is_guest ? "Guest (24h)" : "User";
+          const isMe = u.id === state.user?.id;
+          return `
+            <div class="admin-user-card">
+              <div class="admin-user-top">
+                <div>
+                  <strong>${escapeHtml(u.name)}</strong> ${isMe ? `<span class="badge-pill">You</span>` : ""}
+                  <div class="muted">${escapeHtml(u.email)}</div>
+                </div>
+                <span class="badge-pill">${role}</span>
+              </div>
+              <div class="admin-meta-row num">
+                <span>BMI ${u.bmi} (${escapeHtml(u.bmi_category)})</span>
+                <span>Goal: ${escapeHtml(u.goal)} (${u.daily_calories} kcal)</span>
+                <span>Meals: ${u.food_count}</span>
+                <span>Workouts: ${u.workout_count}</span>
+                <span>Sessions: ${u.active_sessions} (${escapeHtml(u.platforms)})</span>
+                <span>Joined: ${new Date(u.created_at).toLocaleDateString()}</span>
+              </div>
+              ${isMe ? "" : `
+                <div class="btn-group">
+                  ${u.is_guest ? "" : `<button type="button" class="btn btn-outline btn-xs" data-admin-role="${u.id}">${u.is_admin ? "Remove Admin" : "Make Admin"}</button>`}
+                  <button type="button" class="btn btn-outline btn-xs" data-admin-revoke="${u.id}">Revoke Sessions</button>
+                  <button type="button" class="btn btn-ghost btn-xs" data-admin-del="${u.id}">Delete</button>
+                </div>
+              `}
+            </div>`;
+        })
+        .join("");
+
+      listEl.querySelectorAll("[data-admin-role]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          await api(`/api/admin/users/${btn.dataset.adminRole}/toggle-admin`, { method: "POST" });
+          showToast("Updated user role");
+          loadAdminUsers();
+        });
+      });
+      listEl.querySelectorAll("[data-admin-revoke]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const r = await api(`/api/admin/users/${btn.dataset.adminRevoke}/revoke`, { method: "POST" });
+          showToast(`Revoked ${r.revoked || 0} active session(s)`);
+          loadAdminUsers();
+        });
+      });
+      listEl.querySelectorAll("[data-admin-del]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          if (!confirm("Delete this user and all their logs?")) return;
+          await api(`/api/admin/users/${btn.dataset.adminDel}`, { method: "DELETE" });
+          showToast("User deleted");
+          loadAdminUsers();
+        });
+      });
+    } catch (err) {
+      listEl.innerHTML = `<p class="error-text">${escapeHtml(err.message)}</p>`;
+    }
+  }
+
+  function bindAdminEvents() {
+    $("#account-admin-btn")?.addEventListener("click", () => switchView("admin"));
+    $("#admin-refresh-btn")?.addEventListener("click", loadAdminUsers);
+    $("#admin-search-input")?.addEventListener("input", loadAdminUsers);
+    $("#admin-role-filter")?.addEventListener("change", loadAdminUsers);
   }
 
   document.addEventListener("DOMContentLoaded", () => {

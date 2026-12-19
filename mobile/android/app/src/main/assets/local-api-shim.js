@@ -1,7 +1,7 @@
 (function () {
   if (location.protocol !== "file:") return;
 
-  const DB_KEY = "aurafit_offline_db_v1";
+  const DB_KEY = "aurafit_offline_db_v2";
   const MICRO_COLS = [
     "vitamin_a_mcg", "vitamin_c_mg", "vitamin_d_mcg", "vitamin_e_mg", "vitamin_k_mcg",
     "vitamin_b1_mg", "vitamin_b2_mg", "vitamin_b3_mg", "vitamin_b6_mg", "vitamin_b9_mcg",
@@ -69,34 +69,25 @@
   }
 
   function loadStore() {
+    localStorage.removeItem("aurafit_offline_db_v1");
     const raw = localStorage.getItem(DB_KEY);
     if (raw) {
       try { return JSON.parse(raw); } catch {}
     }
-    const demoTargets = calcTargets(21, "male", 174, 72.4, "moderate", "lean_lose");
-    const curated = window.AURAFIT_CURATED_FOODS || [];
-    const sampleFood = (idx, slot, offset) => {
-      const f = curated[idx % Math.max(1, curated.length)] || { name: "Paneer Bhurji", serving: "150 g", calories: 280, protein_g: 18, carbs_g: 6, fat_g: 20, fiber_g: 1 };
-      return Object.assign({ id: Math.floor(Math.random() * 1e9), user_id: 1, log_date: todayIso(offset), meal_type: slot, food_name: f.food_name || f.name, source: "curated", is_favorite: offset === 0 ? 1 : 0 }, f);
-    };
     const seed = {
       nextId: 100,
-      users: [{ id: 1, email: "demo@aurafit.app", name: "Aarav Sharma", password: "demo1234" }],
+      users: [],
       sessions: {},
-      profiles: {
-        1: {
-          user_id: 1, age: 21, gender: "male", height_cm: 174, weight_kg: 72.4, target_weight_kg: 68.5,
-          activity_level: "moderate", goal: "lean_lose", ...demoTargets, steps_target: 9500,
-          fasting_start_iso: "", fasting_goal_hours: 16, onboarding_completed: true, openrouter_model: "meta-llama/llama-3.3-70b-instruct:free"
-        }
-      },
-      food_logs: [sampleFood(0, "breakfast", 0), sampleFood(5, "lunch", 0), sampleFood(4, "dinner", 0)],
-      metrics: [{ user_id: 1, log_date: todayIso(0), water_ml: 2000, weight_kg: 72.4, mood: "energized", notes: "" }],
-      wearables: [{ user_id: 1, log_date: todayIso(0), steps: 8420, active_calories: 340, avg_hr: 76, resting_hr: 58, sleep_hours: 7.4, workout_minutes: 35, workout_type: "Strength", device_name: "Phone Offline", synced_at: new Date().toISOString() }],
+      profiles: {},
+      food_logs: [],
+      metrics: [],
+      wearables: [],
       workouts: [],
       measurements: [],
       recipes: [],
-      challenges: [{ id: 1, title: "10K Daily Steps Streak", metric: "steps", target_value: 70000, invite_code: "STEP70K", joined: [1] }],
+      challenges: [
+        { id: 1, title: "10K Daily Steps Streak", metric: "steps", target_value: 70000, invite_code: "STEP70K", joined: [] }
+      ],
       reports: []
     };
     localStorage.setItem(DB_KEY, JSON.stringify(seed));
@@ -117,7 +108,45 @@
     const sess = st.sessions[tok];
     if (!sess) return null;
     const u = st.users.find((x) => x.id === sess.user_id);
-    return u ? { user: u, sess, token: tok } : null;
+    if (!u) return null;
+    if (u.is_guest && sess.created_at && (Date.now() - new Date(sess.created_at).getTime()) > 24 * 3600 * 1000) {
+      delete st.sessions[tok];
+      saveStore(st);
+      return null;
+    }
+    sess.last_seen = new Date().toISOString();
+    return { user: u, sess, token: tok };
+  }
+
+  function buildOffProduct(p, offHost) {
+    const name = (p.product_name || "").trim();
+    if (!name) return null;
+    const n = p.nutriments || {};
+    const kcal = Math.round(Number(n["energy-kcal_100g"] || 0));
+    const prot = Math.round(Number(n.proteins_100g || 0) * 10) / 10;
+    const carbs = Math.round(Number(n.carbohydrates_100g || 0) * 10) / 10;
+    const fat = Math.round(Number(n.fat_100g || 0) * 10) / 10;
+    if (kcal <= 0 && prot <= 0 && carbs <= 0 && fat <= 0) return null;
+    const brand = (p.brands || "").split(",")[0].trim();
+    const label = brand && !name.toLowerCase().includes(brand.toLowerCase()) ? `${name} (${brand})` : name;
+    const rawText = `${p.quantity || ""} ${p.serving_size || ""} ${name}`.toLowerCase();
+    const isLiquid = /(\d+\s*(ltr|ltrs|litre|litres|liter|liters|ml|l)\b|\d+(ltr|ml)|\bmilk\b|\blassi\b|\bchaas\b|\bjuice\b|\bcoffee\b|\bchai\b|\btea\b|\boil\b|\bghee\b|\bamul gold\b|\bamul taaza\b)/.test(rawText);
+    return {
+      name: label,
+      serving: isLiquid ? "100 ml" : "100 g",
+      package_serving: p.serving_size || p.quantity || "",
+      cuisine: offHost.startsWith("in.") ? "indian" : "global",
+      food_group: isLiquid ? "beverages" : "packaged",
+      calories: kcal,
+      protein_g: prot,
+      carbs_g: carbs,
+      fat_g: fat,
+      fiber_g: Math.round(Number(n.fiber_100g || 0) * 10) / 10,
+      sugar_g: Math.round(Number(n.sugars_100g || 0) * 10) / 10,
+      sodium_mg: Math.round(Number(n.sodium_100g || 0) * 1000),
+      barcode: p.code || "",
+      source: offHost.startsWith("in.") ? "openfoodfacts_in" : "openfoodfacts",
+    };
   }
 
   const origFetch = window.fetch.bind(window);
@@ -135,26 +164,78 @@
 
     if (path === "/api/auth/register" && method === "POST") {
       const email = (body.email || "").trim().toLowerCase();
-      if (!email || st.users.some((u) => u.email === email)) return jsonRes({ error: "Account exists or invalid email" }, 400);
+      if (!email || !email.includes("@")) return jsonRes({ error: "Valid email is required" }, 400);
+      if ((body.password || "").length < 6) return jsonRes({ error: "Password must be at least 6 characters" }, 400);
+      if (st.users.some((u) => u.email === email)) return jsonRes({ error: "An account with this email already exists" }, 409);
       const id = ++st.nextId;
-      st.users.push({ id, email, name: (body.name || "Athlete").trim(), password: body.password || "" });
+      const isAdmin = st.users.filter((u) => !u.is_guest && u.is_admin).length === 0;
+      const userObj = {
+        id, email, name: (body.name || "Athlete").trim().slice(0, 60),
+        password: body.password, is_admin: isAdmin, is_guest: false, created_at: new Date().toISOString()
+      };
+      st.users.push(userObj);
       const t = calcTargets(22, "male", 172, 70, "moderate", "maintain");
-      st.profiles[id] = { user_id: id, age: 22, gender: "male", height_cm: 172, weight_kg: 70, target_weight_kg: 68, activity_level: "moderate", goal: "maintain", ...t, steps_target: 9000, fasting_start_iso: "", fasting_goal_hours: 16, onboarding_completed: false };
+      st.profiles[id] = {
+        user_id: id, age: 22, gender: "male", height_cm: 172, weight_kg: 70, target_weight_kg: 68,
+        activity_level: "moderate", goal: "maintain", ...t, steps_target: 9000,
+        fasting_start_iso: "", fasting_goal_hours: 16, onboarding_completed: false
+      };
       const token = "offline_" + id + "_" + Date.now();
-      st.sessions[token] = { user_id: id, device_name: body.device_name || "Android Offline", platform: "android", last_seen: new Date().toISOString() };
+      st.sessions[token] = {
+        user_id: id, device_name: body.device_name || "Android Device", platform: "android",
+        created_at: new Date().toISOString(), last_seen: new Date().toISOString()
+      };
       saveStore(st);
-      return jsonRes({ token, user: { id, email, name: st.users[st.users.length - 1].name }, platform: "android", onboarding_completed: false }, 201);
+      return jsonRes({
+        token,
+        user: { id, email, name: userObj.name, is_admin: isAdmin, is_guest: false },
+        platform: "android", onboarding_completed: false
+      }, 201);
+    }
+
+    if (path === "/api/auth/guest" && method === "POST") {
+      const id = ++st.nextId;
+      const randTag = Math.random().toString(36).slice(2, 7).toUpperCase();
+      const userObj = {
+        id, email: `guest_${randTag.toLowerCase()}@guest.aurafit.local`,
+        name: `Guest ${randTag}`, password: "", is_admin: false, is_guest: true, created_at: new Date().toISOString()
+      };
+      st.users.push(userObj);
+      const t = calcTargets(22, "male", 172, 70, "moderate", "maintain");
+      st.profiles[id] = {
+        user_id: id, age: 22, gender: "male", height_cm: 172, weight_kg: 70, target_weight_kg: 68,
+        activity_level: "moderate", goal: "maintain", ...t, steps_target: 9000,
+        fasting_start_iso: "", fasting_goal_hours: 16, onboarding_completed: false
+      };
+      const token = "guest_" + id + "_" + Date.now();
+      st.sessions[token] = {
+        user_id: id, device_name: body.device_name || "Android Guest", platform: "android",
+        created_at: new Date().toISOString(), last_seen: new Date().toISOString()
+      };
+      saveStore(st);
+      return jsonRes({
+        token,
+        user: { id, email: userObj.email, name: userObj.name, is_admin: false, is_guest: true },
+        platform: "android", onboarding_completed: false, guest_expires_hours: 24
+      }, 201);
     }
 
     if (path === "/api/auth/login" && method === "POST") {
       const email = (body.email || "").trim().toLowerCase();
-      const u = st.users.find((x) => x.email === email && x.password === body.password);
+      const u = st.users.find((x) => !x.is_guest && x.email === email && x.password === body.password);
       if (!u) return jsonRes({ error: "Invalid email or password" }, 401);
       const token = "offline_" + u.id + "_" + Date.now();
-      st.sessions[token] = { user_id: u.id, device_name: body.device_name || "Android Offline", platform: "android", last_seen: new Date().toISOString() };
+      st.sessions[token] = {
+        user_id: u.id, device_name: body.device_name || "Android Device", platform: "android",
+        created_at: new Date().toISOString(), last_seen: new Date().toISOString()
+      };
       saveStore(st);
       const prof = st.profiles[u.id] || {};
-      return jsonRes({ token, user: { id: u.id, email: u.email, name: u.name }, platform: "android", onboarding_completed: prof.onboarding_completed !== false });
+      return jsonRes({
+        token,
+        user: { id: u.id, email: u.email, name: u.name, is_admin: Boolean(u.is_admin), is_guest: Boolean(u.is_guest) },
+        platform: "android", onboarding_completed: prof.onboarding_completed !== false
+      });
     }
 
     const auth = getUser(st, init.headers);
@@ -163,15 +244,41 @@
     const prof = st.profiles[uid];
 
     if (path === "/api/auth/me") {
-      return jsonRes({ user: { id: uid, email: auth.user.email, name: auth.user.name }, device: auth.sess, onboarding_completed: prof.onboarding_completed !== false });
+      saveStore(st);
+      return jsonRes({
+        user: { id: uid, email: auth.user.email, name: auth.user.name, is_admin: Boolean(auth.user.is_admin), is_guest: Boolean(auth.user.is_guest) },
+        device: auth.sess,
+        onboarding_completed: prof.onboarding_completed !== false
+      });
     }
-    if (path === "/api/auth/logout" || path === "/api/auth/logout-all") {
+    if (path === "/api/auth/upgrade-guest" && method === "POST") {
+      if (!auth.user.is_guest) return jsonRes({ error: "Account is already permanent" }, 400);
+      const email = (body.email || "").trim().toLowerCase();
+      if (!email || !email.includes("@")) return jsonRes({ error: "Valid email is required" }, 400);
+      if ((body.password || "").length < 6) return jsonRes({ error: "Password must be at least 6 characters" }, 400);
+      if (st.users.some((u) => u.id !== uid && u.email === email)) return jsonRes({ error: "Email already in use" }, 409);
+      auth.user.email = email;
+      auth.user.name = (body.name || auth.user.name).trim().slice(0, 60);
+      auth.user.password = body.password;
+      auth.user.is_guest = false;
+      if (st.users.filter((u) => !u.is_guest && u.is_admin).length === 0) {
+        auth.user.is_admin = true;
+      }
+      saveStore(st);
+      return jsonRes({ user: { id: uid, email: auth.user.email, name: auth.user.name, is_admin: Boolean(auth.user.is_admin), is_guest: false } });
+    }
+    if (path === "/api/auth/logout") {
       delete st.sessions[auth.token];
       saveStore(st);
       return jsonRes({ ok: true });
     }
+    if (path === "/api/auth/logout-all") {
+      Object.keys(st.sessions).forEach((k) => { if (st.sessions[k].user_id === uid) delete st.sessions[k]; });
+      saveStore(st);
+      return jsonRes({ ok: true });
+    }
     if (path === "/api/network-info") {
-      return jsonRes({ lan_url: "Offline Standalone Mode (Use Server Setup in Settings to sync)" });
+      return jsonRes({ lan_url: "Phone Standalone Mode (Tap Switch / Connect Sync Server below to link PC)" });
     }
     if (path === "/api/sync/status") {
       return jsonRes({ server_time: new Date().toISOString(), last_updated: new Date().toISOString(), connected_devices: 1 });
@@ -219,38 +326,78 @@
 
     if (path === "/api/foods/search") {
       const q = (url.searchParams.get("q") || "").trim().toLowerCase();
-      const sort = url.searchParams.get("sort") || "";
-      const rem = Number(url.searchParams.get("remaining_kcal") || 0);
-      let items = (window.AURAFIT_CURATED_FOODS || []).filter((f) => {
-        const nm = (f.food_name || f.name || "").toLowerCase();
-        return !q || nm.includes(q) || (f.food_group || "").toLowerCase().includes(q);
-      });
-      if (sort === "fits_remaining" && rem > 0) {
-        items = items.filter((f) => f.calories <= rem).sort((a, b) => b.protein_g - a.protein_g);
+      const cuisine = (url.searchParams.get("cuisine") || "all").toLowerCase();
+      const foodGroup = (url.searchParams.get("food_group") || "all").toLowerCase();
+      const sortBy = (url.searchParams.get("sort") || "indian_first").toLowerCase();
+      const rem = Math.max(50, Number(url.searchParams.get("remaining_kcal") || 500));
+
+      let localMatches = (window.AURAFIT_CURATED_FOODS || []).filter((f) => {
+        if (cuisine !== "all" && (f.cuisine || "global") !== cuisine) return false;
+        if (foodGroup !== "all" && (f.food_group || "mains") !== foodGroup) return false;
+        const nm = (f.name || f.food_name || "").toLowerCase();
+        const grp = (f.food_group || "").toLowerCase();
+        const srv = (f.serving || "").toLowerCase();
+        return !q || nm.includes(q) || grp.includes(q) || srv.includes(q);
+      }).map((f) => ({
+        ...f,
+        name: f.name || f.food_name,
+        source: f.cuisine === "indian" ? "indian_db" : "curated",
+      }));
+
+      let remoteMatches = [];
+      if (q.length >= 2 && navigator.onLine !== false) {
+        const offHost = cuisine === "indian" ? "in.openfoodfacts.org" : "world.openfoodfacts.org";
+        try {
+          const ctrl = new AbortController();
+          const tid = setTimeout(() => ctrl.abort(), 3500);
+          const offRes = await origFetch(
+            `https://${offHost}/cgi/search.pl?search_terms=${encodeURIComponent(q)}&search_simple=1&action=process&json=1&page_size=10&fields=product_name,brands,serving_size,quantity,nutriments,code`,
+            { signal: ctrl.signal }
+          );
+          clearTimeout(tid);
+          if (offRes.ok) {
+            const offJson = await offRes.json();
+            remoteMatches = (offJson.products || []).map((p) => buildOffProduct(p, offHost)).filter(Boolean);
+          }
+        } catch {}
       }
-      return jsonRes({ items: items.slice(0, 40) });
+
+      let combined = localMatches.concat(remoteMatches);
+      if (sortBy === "fits_remaining") {
+        const fitting = combined.filter((x) => Number(x.calories || 0) <= rem);
+        if (fitting.length) combined = fitting;
+        combined.sort((a, b) => (Number(b.protein_g || 0) / Math.max(10, Number(b.calories || 50))) - (Number(a.protein_g || 0) / Math.max(10, Number(a.calories || 50))));
+      } else if (sortBy === "protein_desc") {
+        combined.sort((a, b) => Number(b.protein_g || 0) - Number(a.protein_g || 0));
+      } else if (sortBy === "calories_asc") {
+        combined.sort((a, b) => Number(a.calories || 0) - Number(b.calories || 0));
+      } else if (sortBy === "name_asc") {
+        combined.sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
+      } else {
+        combined.sort((a, b) => ((a.cuisine === "indian" ? 0 : 1) - (b.cuisine === "indian" ? 0 : 1)) || (Number(b.protein_g || 0) - Number(a.protein_g || 0)));
+      }
+      return jsonRes({ results: combined.slice(0, 24), source: remoteMatches.length ? "hybrid_in" : "curated" });
     }
 
     if (path.startsWith("/api/foods/barcode/")) {
-      const code = path.split("/").pop();
-      const host = code.startsWith("890") ? "in.openfoodfacts.org" : "world.openfoodfacts.org";
-      try {
-        const res = await origFetch(`https://${host}/api/v2/product/${encodeURIComponent(code)}.json`);
-        const d = await res.json();
-        const p = d.product || {};
-        const n = p.nutriments || {};
-        if (!p.product_name) return jsonRes({ error: "Barcode not found" }, 404);
-        return jsonRes({
-          item: {
-            food_name: p.product_name, serving: p.serving_size || "100 g",
-            calories: Math.round(n["energy-kcal_100g"] || 0), protein_g: Number(n.proteins_100g || 0),
-            carbs_g: Number(n.carbohydrates_100g || 0), fat_g: Number(n.fat_100g || 0), fiber_g: Number(n.fiber_100g || 0),
-            source: "openfoodfacts"
-          }
-        });
-      } catch {
-        return jsonRes({ error: "Offline — barcode lookup requires internet" }, 503);
+      const code = path.split("/").pop().replace(/\D/g, "");
+      const localMatch = (window.AURAFIT_CURATED_FOODS || []).find((f) => f.barcode === code);
+      if (localMatch) {
+        return jsonRes({ food: { ...localMatch, source: localMatch.cuisine === "indian" ? "indian_db" : "curated" } });
       }
+      const hosts = code.startsWith("890") ? ["in.openfoodfacts.org", "world.openfoodfacts.org"] : ["world.openfoodfacts.org", "in.openfoodfacts.org"];
+      for (const host of hosts) {
+        try {
+          const res = await origFetch(`https://${host}/api/v2/product/${encodeURIComponent(code)}.json`);
+          if (!res.ok) continue;
+          const d = await res.json();
+          if (d.status === 1 && d.product) {
+            const built = buildOffProduct(d.product, host);
+            if (built) return jsonRes({ food: built });
+          }
+        } catch {}
+      }
+      return jsonRes({ error: "Barcode not found (check internet or use + Custom)" }, 404);
     }
 
     if (path === "/api/food-logs" && method === "POST") {
@@ -259,20 +406,45 @@
       saveStore(st);
       return jsonRes({ food_log: entry }, 201);
     }
-
+    if (path === "/api/food-logs/copy-yesterday" && method === "POST") {
+      const targetD = body.date || todayIso(0);
+      const dt = new Date(targetD + "T00:00:00");
+      dt.setDate(dt.getDate() - 1);
+      const yD = dt.toISOString().slice(0, 10);
+      const yItems = st.food_logs.filter((f) => f.user_id === uid && f.log_date === yD);
+      yItems.forEach((f) => st.food_logs.unshift({ ...f, id: ++st.nextId, log_date: targetD }));
+      saveStore(st);
+      return jsonRes({ copied: yItems.length });
+    }
+    if (path.endsWith("/favorite") && method === "POST") {
+      const id = Number(path.split("/")[3]);
+      const f = st.food_logs.find((x) => x.id === id && x.user_id === uid);
+      if (f) f.is_favorite = f.is_favorite ? 0 : 1;
+      saveStore(st);
+      return jsonRes({ is_favorite: Boolean(f?.is_favorite) });
+    }
     if (path.startsWith("/api/food-logs/") && method === "DELETE") {
       const id = Number(path.split("/").pop());
       st.food_logs = st.food_logs.filter((f) => !(f.id === id && f.user_id === uid));
       saveStore(st);
       return jsonRes({ ok: true });
     }
-
     if (path.startsWith("/api/food-logs/") && method === "PATCH") {
       const id = Number(path.split("/").pop());
       const f = st.food_logs.find((x) => x.id === id && x.user_id === uid);
-      if (f) Object.assign(f, body);
+      if (f) {
+        if (body.scale) {
+          const factor = Number(body.scale);
+          ["calories", "protein_g", "carbs_g", "fat_g", "fiber_g", ...MICRO_COLS].forEach((k) => {
+            if (f[k] != null) f[k] = Math.round(Number(f[k]) * factor * 10) / 10;
+          });
+          f.calories = Math.round(Number(f.calories || 0));
+        }
+        if (body.serving) f.serving = body.serving;
+        if (body.meal_type) f.meal_type = body.meal_type;
+      }
       saveStore(st);
-      return jsonRes({ item: f });
+      return jsonRes({ food_log: f });
     }
 
     if (path === "/api/metrics" && method === "PUT") {
@@ -294,10 +466,9 @@
       saveStore(st);
       return jsonRes({ wearable: w });
     }
-
     if (path === "/api/wearable/simulate" && method === "POST") {
       const d = body.log_date || todayIso(0);
-      const w = { user_id: uid, log_date: d, steps: 9650, active_calories: 415, avg_hr: 78, resting_hr: 57, sleep_hours: 7.6, workout_minutes: 42, workout_type: "HIIT", device_name: "Offline Watch Demo", synced_at: new Date().toISOString() };
+      const w = { user_id: uid, log_date: d, steps: 9650, active_calories: 415, avg_hr: 78, resting_hr: 57, sleep_hours: 7.6, workout_minutes: 42, workout_type: "HIIT", device_name: "Phone Watch Sim", synced_at: new Date().toISOString() };
       st.wearables = st.wearables.filter((x) => !(x.user_id === uid && x.log_date === d));
       st.wearables.push(w);
       saveStore(st);
@@ -364,8 +535,10 @@
       const heatmap = [];
       for (let i = 27; i >= 0; i--) {
         const dStr = todayIso(-i);
-        const kcal = st.food_logs.filter((f) => f.user_id === uid && f.log_date === dStr).reduce((s, f) => s + Number(f.calories || 0), 0);
-        heatmap.push({ date: dStr, level: kcal > 1400 ? 3 : kcal > 500 ? 2 : kcal > 0 ? 1 : 0 });
+        const dayF = st.food_logs.filter((f) => f.user_id === uid && f.log_date === dStr);
+        const kcal = dayF.reduce((s, f) => s + Number(f.calories || 0), 0);
+        const dayW = st.wearables.find((w) => w.user_id === uid && w.log_date === dStr) || {};
+        heatmap.push({ date: dStr, calories: kcal, steps: dayW.steps || 0, level: kcal > 1400 ? 3 : kcal > 500 ? 2 : kcal > 0 ? 1 : 0 });
       }
       return jsonRes({
         selected_date: selDate,
@@ -374,7 +547,7 @@
         meal_calories: { day: dayMeals, week: dayMeals },
         micronutrients, exceeded_limits, foods, favorites: foods.filter((f) => f.is_favorite),
         metrics, wearable, timeline, heatmap,
-        devices: [{ device_name: "Android Offline Mode", platform: "android", last_seen: new Date().toISOString(), is_current: 1 }],
+        devices: [{ device_name: auth.sess.device_name, platform: "android", last_seen: auth.sess.last_seen, is_current: 1 }],
         nutrient_recommendations: []
       });
     }
@@ -382,7 +555,7 @@
     if (path === "/api/workouts") {
       if (method === "POST") {
         const sets = Number(body.sets || 3), reps = Number(body.reps || 10), wt = Number(body.weight_kg || 20);
-        st.workouts.unshift({ id: ++st.nextId, user_id: uid, ...body, volume_kg: Math.round(sets * reps * wt), est_1rm_kg: Math.round(wt * (1 + reps / 30) * 10) / 10 });
+        st.workouts.unshift({ id: ++st.nextId, user_id: uid, log_date: body.log_date || todayIso(0), ...body, volume_kg: Math.round(sets * reps * wt), est_1rm_kg: Math.round(wt * (1 + reps / 30) * 10) / 10 });
         saveStore(st);
       }
       return jsonRes({ logs: st.workouts.filter((w) => w.user_id === uid), prs: [] });
@@ -392,8 +565,44 @@
       return jsonRes({ history: st.measurements.filter((m) => m.user_id === uid) });
     }
     if (path === "/api/recipes") {
-      if (method === "POST") { st.recipes.unshift({ id: ++st.nextId, user_id: uid, ...body }); saveStore(st); }
+      if (method === "POST") {
+        const per = body.per_serving || { calories: 250, protein_g: 12, carbs_g: 25, fat_g: 10, fiber_g: 3 };
+        st.recipes.unshift({ id: ++st.nextId, user_id: uid, recipe_name: body.recipe_name || "Custom Recipe", servings: Number(body.servings || 1), per_serving: per });
+        saveStore(st);
+      }
       return jsonRes({ recipes: st.recipes.filter((r) => r.user_id === uid) });
+    }
+    if (path.startsWith("/api/recipes/") && path.endsWith("/log") && method === "POST") {
+      const rid = Number(path.split("/")[3]);
+      const rec = st.recipes.find((r) => r.id === rid && r.user_id === uid);
+      if (rec) {
+        const mult = Number(body.servings || 1);
+        const ps = rec.per_serving || {};
+        st.food_logs.unshift({
+          id: ++st.nextId, user_id: uid, log_date: body.log_date || todayIso(0), meal_type: body.meal_type || "snack",
+          food_name: rec.recipe_name, serving: `${mult} serving`, calories: Math.round((ps.calories || 0) * mult),
+          protein_g: Math.round((ps.protein_g || 0) * mult * 10) / 10, carbs_g: Math.round((ps.carbs_g || 0) * mult * 10) / 10,
+          fat_g: Math.round((ps.fat_g || 0) * mult * 10) / 10, fiber_g: Math.round((ps.fiber_g || 0) * mult * 10) / 10,
+          source: "recipe", is_favorite: 0
+        });
+        saveStore(st);
+      }
+      return jsonRes({ ok: true });
+    }
+    if (path === "/api/meals/save-preset" && method === "POST") {
+      const slot = body.meal_type || "breakfast";
+      const mDate = body.log_date || todayIso(0);
+      const items = st.food_logs.filter((f) => f.user_id === uid && f.log_date === mDate && f.meal_type === slot);
+      const per = {
+        calories: items.reduce((s, f) => s + Number(f.calories || 0), 0),
+        protein_g: Math.round(items.reduce((s, f) => s + Number(f.protein_g || 0), 0) * 10) / 10,
+        carbs_g: Math.round(items.reduce((s, f) => s + Number(f.carbs_g || 0), 0) * 10) / 10,
+        fat_g: Math.round(items.reduce((s, f) => s + Number(f.fat_g || 0), 0) * 10) / 10,
+        fiber_g: Math.round(items.reduce((s, f) => s + Number(f.fiber_g || 0), 0) * 10) / 10,
+      };
+      st.recipes.unshift({ id: ++st.nextId, user_id: uid, recipe_name: body.preset_name || `Saved ${slot}`, servings: 1, per_serving: per });
+      saveStore(st);
+      return jsonRes({ id: st.recipes[0].id, per_serving: per }, 201);
     }
     if (path === "/api/challenges") {
       return jsonRes({ challenges: st.challenges.map((c) => ({ ...c, members: [{ name: auth.user.name, score: 8420, is_me: true }] })) });
@@ -404,8 +613,8 @@
         id: ++st.nextId, period_days: Number(body.days || 7), model_used: "Offline Local Analyzer",
         created_at: new Date().toISOString(),
         report: {
-          score: 82, summary: `Offline local summary for ${auth.user.name} (BMI ${calcBmi(prof.height_cm, prof.weight_kg).bmi}).`,
-          wins: ["Consistent local meal tracking", "BMI & TDEE goals active"],
+          score: 82, summary: `Offline summary for ${auth.user.name} (BMI ${calcBmi(prof.height_cm, prof.weight_kg).bmi}).`,
+          wins: ["Consistent local tracking", "BMI & TDEE goals active"],
           risks: ["Connect to AuraFit server for cloud OpenRouter LLM analysis"],
           action_plan: ["Hit protein target daily", "Drink 2.5L+ water", "Sync smartwatch steps"]
         }
@@ -415,6 +624,54 @@
       return jsonRes(rep);
     }
 
-    return jsonRes({ ok: true, items: [] });
+    // Admin Users Endpoint in Offline Mode
+    if (path === "/api/admin/users") {
+      if (!auth.user.is_admin) return jsonRes({ error: "Admin access required" }, 403);
+      const q = (url.searchParams.get("q") || "").trim().toLowerCase();
+      const flt = (url.searchParams.get("filter") || "all").toLowerCase();
+      const list = st.users.map((u) => {
+        const p = st.profiles[u.id] || {};
+        const bmi = calcBmi(p.height_cm, p.weight_kg);
+        const sessions = Object.values(st.sessions).filter((s) => s.user_id === u.id);
+        return {
+          id: u.id, name: u.name, email: u.email, is_admin: Boolean(u.is_admin), is_guest: Boolean(u.is_guest),
+          created_at: u.created_at, goal: p.goal || "maintain", weight_kg: p.weight_kg || 70, height_cm: p.height_cm || 170,
+          bmi: bmi.bmi, bmi_category: bmi.bmi_category, daily_calories: p.daily_calories || 2000,
+          onboarding_completed: Boolean(p.onboarding_completed),
+          food_count: st.food_logs.filter((f) => f.user_id === u.id).length,
+          workout_count: st.workouts.filter((w) => w.user_id === u.id).length,
+          active_sessions: sessions.length,
+          platforms: [...new Set(sessions.map((s) => s.platform))].join(", ") || "offline",
+          last_seen: sessions[0]?.last_seen || u.created_at
+        };
+      }).filter((u) => {
+        if (flt === "guest" && !u.is_guest) return false;
+        if (flt === "permanent" && u.is_guest) return false;
+        if (flt === "admin" && !u.is_admin) return false;
+        return !q || u.name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q);
+      });
+      return jsonRes({
+        stats: {
+          total_users: st.users.length,
+          permanent_users: st.users.filter((u) => !u.is_guest).length,
+          guest_users: st.users.filter((u) => u.is_guest).length,
+          admin_users: st.users.filter((u) => u.is_admin).length,
+          active_sessions: Object.keys(st.sessions).length,
+          total_food_logs: st.food_logs.length,
+        },
+        users: list
+      });
+    }
+    if (path.startsWith("/api/admin/users/") && method === "DELETE") {
+      if (!auth.user.is_admin) return jsonRes({ error: "Admin access required" }, 403);
+      const targetId = Number(path.split("/").pop());
+      if (targetId === uid) return jsonRes({ error: "Cannot delete current admin account" }, 400);
+      st.users = st.users.filter((u) => u.id !== targetId);
+      delete st.profiles[targetId];
+      saveStore(st);
+      return jsonRes({ ok: true });
+    }
+
+    return jsonRes({ ok: true, results: [] });
   };
 })();

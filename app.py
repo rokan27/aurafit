@@ -133,7 +133,8 @@ def require_auth(fn: Callable[..., Any]) -> Callable[..., Any]:
         with db.get_conn() as conn:
             row = conn.execute(
                 """
-                SELECT s.token, s.user_id, s.device_name, s.platform, s.created_at, u.email, u.name
+                SELECT s.token, s.user_id, s.device_name, s.platform, s.created_at,
+                       u.email, u.name, u.is_admin, u.is_guest
                 FROM sessions s
                 JOIN users u ON u.id = s.user_id
                 WHERE s.token = ?
@@ -146,7 +147,8 @@ def require_auth(fn: Callable[..., Any]) -> Callable[..., Any]:
                 created_dt = datetime.fromisoformat(row["created_at"])
                 if created_dt.tzinfo is None:
                     created_dt = created_dt.replace(tzinfo=timezone.utc)
-                if (datetime.now(timezone.utc) - created_dt) > timedelta(days=SESSION_TTL_DAYS):
+                max_age = timedelta(hours=24) if row["is_guest"] else timedelta(days=SESSION_TTL_DAYS)
+                if (datetime.now(timezone.utc) - created_dt) > max_age:
                     conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
                     conn.commit()
                     return jsonify({"error": "Session expired; please sign in again"}), 401
@@ -158,6 +160,19 @@ def require_auth(fn: Callable[..., Any]) -> Callable[..., Any]:
             )
             conn.commit()
         g.user = dict(row)
+        return fn(*args, **kwargs)
+
+    return wrapper
+
+
+def require_admin(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Protect admin-only routes using the authenticated user's admin flag."""
+
+    @wraps(fn)
+    @require_auth
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        if not g.user.get("is_admin") or g.user.get("is_guest"):
+            return jsonify({"error": "Admin privileges required"}), 403
         return fn(*args, **kwargs)
 
     return wrapper
@@ -251,9 +266,15 @@ def register() -> Any:
         if exists:
             return jsonify({"error": "An account with this email already exists"}), 409
 
+        admin_email = os.environ.get("AURAFIT_ADMIN_EMAIL", "").strip().lower()
+        has_admin = conn.execute(
+            "SELECT COUNT(*) AS c FROM users WHERE is_admin = 1 AND is_guest = 0"
+        ).fetchone()["c"] > 0
+        is_admin = 1 if (email == admin_email or not has_admin) else 0
+
         cur = conn.execute(
-            "INSERT INTO users (email, name, password_hash, salt, created_at) VALUES (?, ?, ?, ?, ?)",
-            (email, name, pw_hash, salt, now_iso),
+            "INSERT INTO users (email, name, password_hash, salt, is_admin, is_guest, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
+            (email, name, pw_hash, salt, is_admin, now_iso),
         )
         user_id = cur.lastrowid
         conn.execute(
@@ -289,12 +310,133 @@ def register() -> Any:
     return jsonify(
         {
             "token": token,
-            "user": {"id": user_id, "email": email, "name": name},
+            "user": {
+                "id": user_id,
+                "email": email,
+                "name": name,
+                "is_admin": bool(is_admin),
+                "is_guest": False,
+            },
             "platform": platform,
             "device_name": device_name,
             "onboarding_completed": False,
         }
     ), 201
+
+
+@app.route("/api/auth/guest", methods=["POST"])
+def guest_signin() -> Any:
+    """Create a temporary 24-hour guest account so anyone can try AuraFit cleanly."""
+    if not check_auth_rate_limit("guest"):
+        return jsonify({"error": "Too many guest sessions requested. Please wait."}), 429
+    data = request.get_json(silent=True) or {}
+    now_iso = db.utc_now_iso()
+    tag = secrets.token_hex(3).upper()
+    guest_email = f"guest_{tag.lower()}@guest.aurafit.local"
+    guest_name = f"Guest {tag}"
+    pw_hash, salt = db.hash_password(secrets.token_urlsafe(16))
+    targets = db.calculate_targets(22, "male", 172, 70.0, "moderate", "maintain")
+
+    with db.get_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO users (email, name, password_hash, salt, is_admin, is_guest, created_at) VALUES (?, ?, ?, ?, 0, 1, ?)",
+            (guest_email, guest_name, pw_hash, salt, now_iso),
+        )
+        user_id = cur.lastrowid
+        conn.execute(
+            """
+            INSERT INTO profiles (
+                user_id, age, gender, height_cm, weight_kg, target_weight_kg,
+                activity_level, goal, daily_calories, protein_g, carbs_g, fat_g,
+                water_ml_target, steps_target, onboarding_completed, updated_at
+            ) VALUES (?, 22, 'male', 172, 70.0, 68.0, 'moderate', 'maintain', ?, ?, ?, ?, ?, 9000, 0, ?)
+            """,
+            (
+                user_id,
+                targets["daily_calories"],
+                targets["protein_g"],
+                targets["carbs_g"],
+                targets["fat_g"],
+                targets["water_ml_target"],
+                now_iso,
+            ),
+        )
+        token = secrets.token_urlsafe(32)
+        platform = detect_platform(
+            request.headers.get("User-Agent", ""), data.get("platform")
+        )
+        device_name = (data.get("device_name") or f"Guest {platform.title()}").strip()[:60]
+        conn.execute(
+            "INSERT INTO sessions (token, user_id, device_name, platform, last_seen, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (token, user_id, device_name, platform, now_iso, now_iso),
+        )
+        conn.commit()
+
+    return jsonify(
+        {
+            "token": token,
+            "user": {
+                "id": user_id,
+                "email": guest_email,
+                "name": guest_name,
+                "is_admin": False,
+                "is_guest": True,
+            },
+            "platform": platform,
+            "device_name": device_name,
+            "onboarding_completed": False,
+            "guest_expires_hours": 24,
+        }
+    ), 201
+
+
+@app.route("/api/auth/upgrade-guest", methods=["POST"])
+@require_auth
+def upgrade_guest() -> Any:
+    """Convert an active temporary guest session into a permanent user account."""
+    if not g.user.get("is_guest"):
+        return jsonify({"error": "Account is already permanent"}), 400
+    data = request.get_json(silent=True) or {}
+    email = (data.get("email") or "").strip().lower()
+    name = (data.get("name") or "").strip()[:60] or "Athlete"
+    password = data.get("password") or ""
+    if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
+        return jsonify({"error": "Valid email is required"}), 400
+    if len(password) < 6:
+        return jsonify({"error": "Password must be at least 6 characters"}), 400
+    pw_hash, salt = db.hash_password(password)
+
+    with db.get_conn() as conn:
+        clash = conn.execute(
+            "SELECT id FROM users WHERE email = ? AND id != ?", (email, g.user["user_id"])
+        ).fetchone()
+        if clash:
+            return jsonify({"error": "An account with this email already exists"}), 409
+        has_admin = conn.execute(
+            "SELECT COUNT(*) AS c FROM users WHERE is_admin = 1 AND is_guest = 0"
+        ).fetchone()["c"] > 0
+        admin_email = os.environ.get("AURAFIT_ADMIN_EMAIL", "").strip().lower()
+        is_admin = 1 if (email == admin_email or not has_admin) else 0
+        conn.execute(
+            """
+            UPDATE users SET email = ?, name = ?, password_hash = ?, salt = ?,
+                             is_guest = 0, is_admin = ?
+            WHERE id = ?
+            """,
+            (email, name, pw_hash, salt, is_admin, g.user["user_id"]),
+        )
+        conn.commit()
+    return jsonify(
+        {
+            "user": {
+                "id": g.user["user_id"],
+                "email": email,
+                "name": name,
+                "is_admin": bool(is_admin),
+                "is_guest": False,
+            }
+        }
+    )
 
 
 @app.route("/api/auth/login", methods=["POST"])
@@ -309,10 +451,10 @@ def login() -> Any:
 
     with db.get_conn() as conn:
         user = conn.execute(
-            "SELECT id, email, name, password_hash, salt FROM users WHERE email = ?",
+            "SELECT id, email, name, password_hash, salt, is_admin, is_guest FROM users WHERE email = ?",
             (email,),
         ).fetchone()
-        if not user or not db.verify_password(
+        if not user or user["is_guest"] or not db.verify_password(
             password, user["password_hash"], user["salt"]
         ):
             return jsonify({"error": "Invalid email or password"}), 401
@@ -336,7 +478,13 @@ def login() -> Any:
     return jsonify(
         {
             "token": token,
-            "user": {"id": user["id"], "email": user["email"], "name": user["name"]},
+            "user": {
+                "id": user["id"],
+                "email": user["email"],
+                "name": user["name"],
+                "is_admin": bool(user["is_admin"]),
+                "is_guest": False,
+            },
             "platform": platform,
             "device_name": device_name,
             "onboarding_completed": bool(prof_row["onboarding_completed"]) if prof_row else True,
@@ -377,6 +525,8 @@ def me() -> Any:
                 "id": g.user["user_id"],
                 "email": g.user["email"],
                 "name": g.user["name"],
+                "is_admin": bool(g.user.get("is_admin")),
+                "is_guest": bool(g.user.get("is_guest")),
             },
             "device": {
                 "device_name": g.user["device_name"],
@@ -2835,6 +2985,111 @@ def export_foods_csv() -> Any:
         mimetype="text/csv",
         headers={"Content-Disposition": "attachment; filename=aurafit-nutrition-logs.csv"},
     )
+
+
+# -------------------------
+# Admin Dashboard (Users & Sessions Management)
+# -------------------------
+
+
+@app.route("/api/admin/users", methods=["GET"])
+@require_admin
+def admin_list_users() -> Any:
+    """List all registered permanent & guest users with BMI, logs count, and device sessions."""
+    q = (request.args.get("q") or "").strip().lower()
+    flt = (request.args.get("filter") or "all").strip().lower()
+
+    with db.get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT u.id, u.email, u.name, u.is_admin, u.is_guest, u.created_at,
+                   p.goal, p.weight_kg, p.height_cm, p.daily_calories, p.onboarding_completed,
+                   (SELECT COUNT(*) FROM food_logs f WHERE f.user_id = u.id) AS food_count,
+                   (SELECT COUNT(*) FROM workout_logs w WHERE w.user_id = u.id) AS workout_count,
+                   (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id) AS active_sessions,
+                   (SELECT GROUP_CONCAT(DISTINCT s.platform) FROM sessions s WHERE s.user_id = u.id) AS platforms,
+                   (SELECT MAX(s.last_seen) FROM sessions s WHERE s.user_id = u.id) AS last_seen
+            FROM users u
+            LEFT JOIN profiles p ON p.user_id = u.id
+            ORDER BY u.id DESC
+            """
+        ).fetchall()
+        total_food = conn.execute("SELECT COUNT(*) AS c FROM food_logs").fetchone()["c"]
+        total_sess = conn.execute("SELECT COUNT(*) AS c FROM sessions").fetchone()["c"]
+
+    all_users = []
+    for r in rows:
+        item = dict(r)
+        bmi_info = db.calculate_bmi(float(item.get("height_cm") or 170), float(item.get("weight_kg") or 70))
+        item["is_admin"] = bool(item.get("is_admin"))
+        item["is_guest"] = bool(item.get("is_guest"))
+        item["onboarding_completed"] = bool(item.get("onboarding_completed"))
+        item["bmi"] = bmi_info["bmi"]
+        item["bmi_category"] = bmi_info["bmi_category"]
+        item["platforms"] = item.get("platforms") or "none"
+        all_users.append(item)
+
+    stats = {
+        "total_users": len(all_users),
+        "permanent_users": sum(1 for u in all_users if not u["is_guest"]),
+        "guest_users": sum(1 for u in all_users if u["is_guest"]),
+        "admin_users": sum(1 for u in all_users if u["is_admin"]),
+        "active_sessions": total_sess,
+        "total_food_logs": total_food,
+    }
+
+    filtered = []
+    for u in all_users:
+        if flt == "guest" and not u["is_guest"]:
+            continue
+        if flt == "permanent" and u["is_guest"]:
+            continue
+        if flt == "admin" and not u["is_admin"]:
+            continue
+        if q and q not in u["name"].lower() and q not in u["email"].lower():
+            continue
+        filtered.append(u)
+
+    return jsonify({"stats": stats, "users": filtered})
+
+
+@app.route("/api/admin/users/<int:target_id>/toggle-admin", methods=["POST"])
+@require_admin
+def admin_toggle_role(target_id: int) -> Any:
+    if target_id == g.user["user_id"]:
+        return jsonify({"error": "Cannot change your own admin role"}), 400
+    with db.get_conn() as conn:
+        u = conn.execute("SELECT id, is_admin, is_guest FROM users WHERE id = ?", (target_id,)).fetchone()
+        if not u:
+            return jsonify({"error": "User not found"}), 404
+        if u["is_guest"]:
+            return jsonify({"error": "Guest accounts cannot be made admin"}), 400
+        next_role = 0 if u["is_admin"] else 1
+        conn.execute("UPDATE users SET is_admin = ? WHERE id = ?", (next_role, target_id))
+        conn.commit()
+    return jsonify({"is_admin": bool(next_role)})
+
+
+@app.route("/api/admin/users/<int:target_id>/revoke", methods=["POST"])
+@require_admin
+def admin_revoke_sessions(target_id: int) -> Any:
+    with db.get_conn() as conn:
+        cur = conn.execute("DELETE FROM sessions WHERE user_id = ?", (target_id,))
+        conn.commit()
+    return jsonify({"revoked": cur.rowcount})
+
+
+@app.route("/api/admin/users/<int:target_id>", methods=["DELETE"])
+@require_admin
+def admin_delete_user(target_id: int) -> Any:
+    if target_id == g.user["user_id"]:
+        return jsonify({"error": "Cannot delete your own active admin account"}), 400
+    with db.get_conn() as conn:
+        cur = conn.execute("DELETE FROM users WHERE id = ?", (target_id,))
+        conn.commit()
+        if cur.rowcount == 0:
+            return jsonify({"error": "User not found"}), 404
+    return jsonify({"ok": True})
 
 
 if __name__ == "__main__":

@@ -1772,3 +1772,30 @@ html[data-theme="dark"] .badge-pill.danger {
     gap: 0.2rem;
   }
 }
+
+/* Admin Users Directory Cards */
+.admin-user-card {
+  padding: 0.85rem 0.95rem;
+  border-radius: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.admin-user-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.admin-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.85rem;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
