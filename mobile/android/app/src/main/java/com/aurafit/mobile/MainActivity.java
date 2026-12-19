@@ -4,11 +4,14 @@ import android.Manifest;
 import android.annotation.SuppressLint;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.provider.Settings;
 import android.view.ViewGroup;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
@@ -25,12 +28,18 @@ import androidx.activity.OnBackPressedCallback;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 import androidx.core.graphics.Insets;
 import androidx.core.splashscreen.SplashScreen;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -46,6 +55,7 @@ public class MainActivity extends AppCompatActivity {
     private SwipeRefreshLayout swipeRefresh;
     private ValueCallback<Uri[]> filePathCallback;
     private PermissionRequest pendingWebPermission;
+    private volatile boolean isDownloadingUpdate = false;
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
@@ -91,7 +101,7 @@ public class MainActivity extends AppCompatActivity {
         settings.setSupportZoom(false);
         settings.setBuiltInZoomControls(false);
         settings.setDisplayZoomControls(false);
-        settings.setUserAgentString(settings.getUserAgentString() + " AuraFit-Android/2.1");
+        settings.setUserAgentString(settings.getUserAgentString() + " AuraFit-Android/2.2");
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         }
@@ -186,7 +196,7 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
-        // Launch directly into AuraFit Standalone Mode on first open (no IP roadblock!)
+        // Launch directly into AuraFit Standalone Mode on first open
         SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         boolean syncEnabled = prefs.getBoolean(KEY_SYNC_ENABLED, false);
         String savedUrl = prefs.getString(KEY_SERVER_URL, "");
@@ -237,6 +247,42 @@ public class MainActivity extends AppCompatActivity {
         webView.loadUrl(url);
     }
 
+    private void notifyUpdateJs(int pct, String status, boolean done, boolean error) {
+        String safeMsg = status.replace("\\", "\\\\").replace("'", "\\'");
+        String js = String.format(
+                "window.onAuraFitUpdateProgress && window.onAuraFitUpdateProgress(%d, '%s', %s, %s);",
+                pct, safeMsg, done ? "true" : "false", error ? "true" : "false"
+        );
+        runOnUiThread(() -> webView.evaluateJavascript(js, null));
+    }
+
+    private boolean isAllowedApkUrl(String raw) {
+        if (raw == null) return false;
+        Uri u = Uri.parse(raw.trim());
+        String host = u.getHost() == null ? "" : u.getHost().toLowerCase();
+        return "https".equalsIgnoreCase(u.getScheme()) && (
+                "github.com".equals(host)
+                        || host.endsWith(".githubusercontent.com")
+                        || "githubusercontent.com".equals(host)
+        );
+    }
+
+    private void installApkFile(File apkFile) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !getPackageManager().canRequestPackageInstalls()) {
+            notifyUpdateJs(100, "Allow 'Install unknown apps' for AuraFit, then retry.", true, false);
+            Intent permIntent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + getPackageName()));
+            permIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(permIntent);
+            return;
+        }
+        Uri contentUri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", apkFile);
+        Intent installIntent = new Intent(Intent.ACTION_VIEW);
+        installIntent.setDataAndType(contentUri, "application/vnd.android.package-archive");
+        installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        startActivity(installIntent);
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
@@ -248,6 +294,122 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private class AuraFitBridge {
+        @JavascriptInterface
+        public String getAppVersion() {
+            try {
+                PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+                return info.versionName != null ? info.versionName : "2.2.0";
+            } catch (Exception e) {
+                return "2.2.0";
+            }
+        }
+
+        @JavascriptInterface
+        public long getAppVersionCode() {
+            try {
+                PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    return info.getLongVersionCode();
+                }
+                return info.versionCode;
+            } catch (Exception e) {
+                return 12L;
+            }
+        }
+
+        @JavascriptInterface
+        public String getDeviceAbi() {
+            if (Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length > 0) {
+                return Build.SUPPORTED_ABIS[0];
+            }
+            return "universal";
+        }
+
+        @JavascriptInterface
+        public void downloadAndInstallUpdate(String apkUrl) {
+            if (isDownloadingUpdate) {
+                notifyUpdateJs(0, "Download already in progress...", false, false);
+                return;
+            }
+            if (!isAllowedApkUrl(apkUrl)) {
+                notifyUpdateJs(0, "Blocked untrusted update URL.", true, true);
+                return;
+            }
+            isDownloadingUpdate = true;
+            notifyUpdateJs(2, "Starting download...", false, false);
+
+            new Thread(() -> {
+                HttpURLConnection conn = null;
+                try {
+                    String currentUrl = apkUrl.trim();
+                    for (int redirects = 0; redirects < 6; redirects++) {
+                        if (!isAllowedApkUrl(currentUrl)) {
+                            throw new SecurityException("Disallowed redirect host");
+                        }
+                        URL url = new URL(currentUrl);
+                        conn = (HttpURLConnection) url.openConnection();
+                        conn.setInstanceFollowRedirects(false);
+                        conn.setConnectTimeout(12000);
+                        conn.setReadTimeout(20000);
+                        conn.setRequestProperty("User-Agent", "AuraFit-Android-Updater/2.2");
+                        int code = conn.getResponseCode();
+                        if (code >= 300 && code < 400) {
+                            String loc = conn.getHeaderField("Location");
+                            conn.disconnect();
+                            if (loc == null || loc.isEmpty()) break;
+                            currentUrl = loc;
+                            continue;
+                        }
+                        break;
+                    }
+
+                    if (conn == null || conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
+                        throw new RuntimeException("Server returned HTTP " + (conn != null ? conn.getResponseCode() : -1));
+                    }
+
+                    long total = conn.getContentLengthLong();
+                    File dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                    if (dir == null) {
+                        dir = new File(getCacheDir(), "updates");
+                    }
+                    if (!dir.exists()) {
+                        dir.mkdirs();
+                    }
+                    File outApk = new File(dir, "AuraFit-update.apk");
+
+                    try (InputStream in = conn.getInputStream();
+                         FileOutputStream out = new FileOutputStream(outApk)) {
+                        byte[] buf = new byte[16384];
+                        long downloaded = 0;
+                        int lastPct = -1;
+                        int read;
+                        while ((read = in.read(buf)) != -1) {
+                            out.write(buf, 0, read);
+                            downloaded += read;
+                            if (total > 0) {
+                                int pct = (int) Math.min(99, (downloaded * 100L) / total);
+                                if (pct != lastPct) {
+                                    lastPct = pct;
+                                    notifyUpdateJs(pct, "Downloading update: " + pct + "%", false, false);
+                                }
+                            } else {
+                                notifyUpdateJs(50, "Downloading (" + (downloaded / 1024) + " KB)...", false, false);
+                            }
+                        }
+                        out.flush();
+                    }
+
+                    notifyUpdateJs(100, "Download complete! Opening Android installer...", true, false);
+                    runOnUiThread(() -> installApkFile(outApk));
+                } catch (Exception e) {
+                    notifyUpdateJs(0, "Update failed: " + e.getMessage(), true, true);
+                } finally {
+                    if (conn != null) conn.disconnect();
+                    isDownloadingUpdate = false;
+                }
+            }).start();
+        }
+
         @JavascriptInterface
         public String getSavedUrl() {
             return getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_SERVER_URL, "");

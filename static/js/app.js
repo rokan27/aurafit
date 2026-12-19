@@ -164,6 +164,7 @@
     loadWorkouts();
     loadMeasurements();
     loadChallenges();
+    checkForAppUpdates(false);
     if (!onboardingCompleted) {
       openOnboardingModal();
     }
@@ -2647,6 +2648,124 @@
     $("#ob-skip-btn")?.addEventListener("click", () => submitOnboarding(true));
     $("#rerun-onboarding-btn")?.addEventListener("click", () => openOnboardingModal(state.dashboard?.profile));
     bindAdminEvents();
+    bindUpdateEvents();
+  }
+
+  // -------------------------
+  // In-App Update Check & Auto Download
+  // -------------------------
+
+  const CLIENT_APP_VERSION = "2.2.0";
+  const CLIENT_APP_BUILD = 12;
+  let latestUpdateInfo = null;
+
+  function getInstalledVersionInfo() {
+    const native = window.AuraFitNative;
+    const version = native?.getAppVersion ? native.getAppVersion() : CLIENT_APP_VERSION;
+    const build = native?.getAppVersionCode ? Number(native.getAppVersionCode()) : CLIENT_APP_BUILD;
+    const abi = native?.getDeviceAbi ? native.getDeviceAbi() : "web";
+    return { version, build, abi };
+  }
+
+  function pickBestApkUrl(assets, abi) {
+    if (!assets) return "https://github.com/rokan27/aurafit/releases/tag/mobile-latest";
+    const norm = String(abi || "").toLowerCase();
+    if (norm.includes("arm64") && assets.arm64_v8a) return assets.arm64_v8a;
+    if (norm.includes("armeabi") && assets.armeabi_v7a) return assets.armeabi_v7a;
+    if (norm.includes("x86_64") && assets.x86_64) return assets.x86_64;
+    return assets.universal || assets.arm64_v8a || "https://github.com/rokan27/aurafit/releases/tag/mobile-latest";
+  }
+
+  window.onAuraFitUpdateProgress = function (pct, statusText, done, isErr) {
+    const wrap = $("#update-progress-wrap");
+    const fill = $("#update-progress-fill");
+    const lbl = $("#update-progress-label");
+    if (wrap) wrap.classList.remove("hidden");
+    if (fill) fill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+    if (lbl) lbl.textContent = statusText || `${pct}%`;
+    if ($("#update-status-text")) $("#update-status-text").textContent = statusText;
+    if (done) {
+      if ($("#download-update-btn")) $("#download-update-btn").disabled = false;
+      if ($("#banner-update-btn")) $("#banner-update-btn").disabled = false;
+      if (statusText) showToast(statusText);
+    }
+    if (isErr && fill) fill.style.background = "var(--danger)";
+  };
+
+  async function checkForAppUpdates(manual = false) {
+    const info = getInstalledVersionInfo();
+    if ($("#app-version-pill")) {
+      $("#app-version-pill").textContent = `v${info.version} (${info.abi})`;
+    }
+    if (manual && $("#update-status-text")) {
+      $("#update-status-text").textContent = "Checking GitHub Releases...";
+    }
+    try {
+      const data = await api(
+        `/api/app/update-check?current_version=${encodeURIComponent(info.version)}&current_build=${info.build}`
+      );
+      latestUpdateInfo = data;
+      const dlBtn = $("#download-update-btn");
+      const banner = $("#update-available-banner");
+
+      if (data.update_available) {
+        const msg = `Update v${data.latest_version} (Build ${data.latest_build}) ready!`;
+        if ($("#update-status-text")) $("#update-status-text").textContent = msg;
+        if (dlBtn) {
+          dlBtn.classList.remove("hidden");
+          dlBtn.textContent = window.AuraFitNative?.downloadAndInstallUpdate
+            ? `Download & Install v${data.latest_version}`
+            : `Download APK v${data.latest_version}`;
+        }
+        if (banner) {
+          banner.classList.remove("hidden");
+          if ($("#banner-update-title")) $("#banner-update-title").textContent = `AuraFit v${data.latest_version} Available`;
+          if ($("#banner-update-subtitle")) $("#banner-update-subtitle").textContent = `Tap to automatically download & install for ${info.abi}.`;
+        }
+        if (manual) showToast(msg);
+      } else {
+        const statusMsg = data.offline
+          ? "Offline — connect to check for updates."
+          : `You are on the latest version (v${info.version}).`;
+        if ($("#update-status-text")) $("#update-status-text").textContent = statusMsg;
+        if (dlBtn) dlBtn.classList.add("hidden");
+        if (banner) banner.classList.add("hidden");
+        if (manual) showToast(statusMsg);
+      }
+
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.getRegistration().then((reg) => reg && reg.update()).catch(() => {});
+      }
+    } catch (err) {
+      if (manual) showToast(err.message || "Update check failed");
+    }
+  }
+
+  function startAppUpdateDownload() {
+    const info = getInstalledVersionInfo();
+    const apkUrl = pickBestApkUrl(latestUpdateInfo?.assets, info.abi);
+    if (window.AuraFitNative?.downloadAndInstallUpdate) {
+      if ($("#download-update-btn")) $("#download-update-btn").disabled = true;
+      if ($("#banner-update-btn")) $("#banner-update-btn").disabled = true;
+      $("#update-progress-wrap")?.classList.remove("hidden");
+      window.AuraFitNative.downloadAndInstallUpdate(apkUrl);
+      return;
+    }
+    const a = document.createElement("a");
+    a.href = apkUrl;
+    a.target = "_blank";
+    a.rel = "noopener";
+    a.click();
+    showToast("Downloading latest Android APK...");
+  }
+
+  function bindUpdateEvents() {
+    $("#check-update-btn")?.addEventListener("click", () => checkForAppUpdates(true));
+    $("#download-update-btn")?.addEventListener("click", startAppUpdateDownload);
+    $("#banner-update-btn")?.addEventListener("click", startAppUpdateDownload);
+    $("#banner-update-dismiss")?.addEventListener("click", () =>
+      $("#update-available-banner")?.classList.add("hidden")
+    );
   }
 
   // -------------------------

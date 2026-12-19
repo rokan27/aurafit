@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/css/style.css?v=11" />
+  <link rel="stylesheet" href="/static/css/style.css?v=12" />
   <script>
     (function () {
       var saved = localStorage.getItem("aurafit_theme");
@@ -20,8 +20,8 @@
     })();
   </script>
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/js/charts.js?v=11" defer></script>
-  <script src="/static/js/app.js?v=11" defer></script>
+  <script src="/static/js/charts.js?v=12" defer></script>
+  <script src="/static/js/app.js?v=12" defer></script>
 </head>
 <body>
   <!-- Auth Overlay -->
@@ -151,6 +151,17 @@
           </div>
         </div>
       </header>
+
+      <div id="update-available-banner" class="coach-banner hidden" style="margin-bottom:1rem;">
+        <div>
+          <strong id="banner-update-title">Update Available</strong>
+          <div class="muted small-note" id="banner-update-subtitle">A newer version of AuraFit is ready to download.</div>
+        </div>
+        <div class="btn-group">
+          <button type="button" id="banner-update-btn" class="btn btn-primary btn-xs">Download &amp; Install</button>
+          <button type="button" id="banner-update-dismiss" class="btn btn-ghost btn-xs">✕</button>
+        </div>
+      </div>
 
       <!-- VIEW 1: TODAY -->
       <section id="view-today" class="view-section active">
@@ -1023,15 +1034,24 @@
 
             <article class="card">
               <div class="card-head">
-                <h3>Mobile App &amp; Multi-ABI APKs</h3>
-                <span class="badge-pill">Android &middot; iOS</span>
+                <div>
+                  <h3>Mobile App, Updates &amp; Multi-ABI APKs</h3>
+                  <span class="muted small-note" id="update-status-text">Checking version...</span>
+                </div>
+                <span class="badge-pill" id="app-version-pill">v2.2.0</span>
               </div>
               <p class="muted small-note" style="margin-top:0;">
-                Install AuraFit on any phone architecture without compatibility errors: use <strong>1-Tap PWA Install</strong> (all CPUs) or download an Android ABI build from GitHub Releases.
+                Check for updates and download &amp; install the matching APK automatically inside the app, or install as a zero-sideload PWA on any phone.
               </p>
               <div class="btn-group">
-                <button type="button" id="pwa-install-btn" class="btn btn-primary btn-xs">Install Mobile App (PWA)</button>
-                <a class="btn btn-outline btn-xs" href="https://github.com/rokan27/aurafit/releases/tag/mobile-latest" target="_blank" rel="noopener">Download Android APK / Play Store AAB</a>
+                <button type="button" id="check-update-btn" class="btn btn-outline btn-xs">Check for Updates</button>
+                <button type="button" id="download-update-btn" class="btn btn-primary btn-xs hidden">Download &amp; Install Update</button>
+                <button type="button" id="pwa-install-btn" class="btn btn-outline btn-xs">Install Mobile App (PWA)</button>
+                <a class="btn btn-outline btn-xs" href="https://github.com/rokan27/aurafit/releases/tag/mobile-latest" target="_blank" rel="noopener">All Releases</a>
+              </div>
+              <div id="update-progress-wrap" class="stack-sm hidden">
+                <div class="progress-track"><div id="update-progress-fill" class="micro-fill" style="width:0%"></div></div>
+                <span class="muted small-note" id="update-progress-label">Preparing download...</span>
               </div>
               <div class="abi-chips-row">
                 <span class="badge-pill">arm64-v8a (64-bit)</span>

@@ -54,6 +54,9 @@ _AUTH_RATE_BUCKETS: dict[str, deque[float]] = defaultdict(deque)
 AUTH_RATE_WINDOW_SEC = 300
 AUTH_RATE_MAX_ATTEMPTS = 20
 SESSION_TTL_DAYS = 30
+APP_VERSION = "2.2.0"
+APP_BUILD = 12
+GITHUB_RELEASE_API = "https://api.github.com/repos/rokan27/aurafit/releases/tags/mobile-latest"
 
 
 def check_auth_rate_limit(scope: str) -> bool:
@@ -3090,6 +3093,120 @@ def admin_delete_user(target_id: int) -> Any:
         if cur.rowcount == 0:
             return jsonify({"error": "User not found"}), 404
     return jsonify({"ok": True})
+
+
+# -------------------------
+# In-App Update Checker
+# -------------------------
+
+
+def parse_semver_tuple(ver: str) -> tuple[int, int, int]:
+    nums = [int(x) for x in re.findall(r"\d+", str(ver or ""))[:3]]
+    while len(nums) < 3:
+        nums.append(0)
+    return (nums[0], nums[1], nums[2])
+
+
+@app.route("/api/app/update-check", methods=["GET"])
+@require_auth
+def check_app_update() -> Any:
+    """Check GitHub Releases (mobile-latest) for newer AuraFit builds & ABI APKs."""
+    client_version = (request.args.get("current_version") or APP_VERSION).strip()
+    try:
+        client_build = int(request.args.get("current_build") or APP_BUILD)
+    except ValueError:
+        client_build = APP_BUILD
+
+    fallback_assets = {
+        "universal": "https://github.com/rokan27/aurafit/releases/download/mobile-latest/AuraFit-universal.apk",
+        "arm64_v8a": "https://github.com/rokan27/aurafit/releases/download/mobile-latest/AuraFit-arm64-v8a.apk",
+        "armeabi_v7a": "https://github.com/rokan27/aurafit/releases/download/mobile-latest/AuraFit-armeabi-v7a.apk",
+        "x86_64": "https://github.com/rokan27/aurafit/releases/download/mobile-latest/AuraFit-x86_64.apk",
+    }
+
+    try:
+        resp = requests.get(
+            GITHUB_RELEASE_API,
+            timeout=5.0,
+            headers={"Accept": "application/vnd.github+json", "User-Agent": "AuraFit-Updater/2.2"},
+        )
+        if not resp.ok:
+            return jsonify(
+                {
+                    "current_version": client_version,
+                    "current_build": client_build,
+                    "latest_version": APP_VERSION,
+                    "latest_build": APP_BUILD,
+                    "update_available": False,
+                    "release_url": "https://github.com/rokan27/aurafit/releases/tag/mobile-latest",
+                    "release_notes": "Could not reach GitHub Releases right now.",
+                    "assets": fallback_assets,
+                }
+            )
+        rel = resp.json()
+        latest_version = APP_VERSION
+        latest_build = APP_BUILD
+        assets_map = dict(fallback_assets)
+        version_json_url = None
+        for a in rel.get("assets", []):
+            nm = str(a.get("name") or "")
+            dl = str(a.get("browser_download_url") or "")
+            if nm == "version.json" and dl:
+                version_json_url = dl
+            elif "arm64-v8a" in nm and dl:
+                assets_map["arm64_v8a"] = dl
+            elif "armeabi-v7a" in nm and dl:
+                assets_map["armeabi_v7a"] = dl
+            elif "x86_64" in nm and dl:
+                assets_map["x86_64"] = dl
+            elif "universal" in nm and dl:
+                assets_map["universal"] = dl
+
+        if version_json_url:
+            try:
+                v_resp = requests.get(version_json_url, timeout=4.0)
+                if v_resp.ok:
+                    v_data = v_resp.json()
+                    latest_version = str(v_data.get("version") or latest_version)
+                    latest_build = int(v_data.get("version_code") or latest_build)
+            except (requests.RequestException, ValueError):
+                pass
+        else:
+            m = re.search(r"v(\d+\.\d+\.\d+)", str(rel.get("name") or ""))
+            if m:
+                latest_version = m.group(1)
+
+        is_newer = (
+            parse_semver_tuple(latest_version) > parse_semver_tuple(client_version)
+            or latest_build > client_build
+        )
+        return jsonify(
+            {
+                "current_version": client_version,
+                "current_build": client_build,
+                "latest_version": latest_version,
+                "latest_build": latest_build,
+                "update_available": is_newer,
+                "published_at": rel.get("published_at") or "",
+                "release_url": rel.get("html_url") or "https://github.com/rokan27/aurafit/releases/tag/mobile-latest",
+                "release_notes": rel.get("body") or "",
+                "assets": assets_map,
+            }
+        )
+    except requests.RequestException:
+        return jsonify(
+            {
+                "current_version": client_version,
+                "current_build": client_build,
+                "latest_version": APP_VERSION,
+                "latest_build": APP_BUILD,
+                "update_available": False,
+                "offline": True,
+                "release_url": "https://github.com/rokan27/aurafit/releases/tag/mobile-latest",
+                "release_notes": "Offline — connect to the internet to check for updates.",
+                "assets": fallback_assets,
+            }
+        )
 
 
 if __name__ == "__main__":

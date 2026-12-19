@@ -672,6 +672,69 @@
       return jsonRes({ ok: true });
     }
 
+    if (path === "/api/app/update-check") {
+      const curVer = url.searchParams.get("current_version") || (window.AuraFitNative?.getAppVersion?.() || "2.2.0");
+      const curBuild = Number(url.searchParams.get("current_build") || (window.AuraFitNative?.getAppVersionCode?.() || 12));
+      const parseVer = (v) => String(v || "0.0.0").split(".").map((n) => parseInt(n, 10) || 0);
+      const isHigher = (a, b) => {
+        const pa = parseVer(a), pb = parseVer(b);
+        for (let i = 0; i < 3; i++) {
+          if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
+        }
+        return false;
+      };
+      const fallbackAssets = {
+        universal: "https://github.com/rokan27/aurafit/releases/download/mobile-latest/AuraFit-universal.apk",
+        arm64_v8a: "https://github.com/rokan27/aurafit/releases/download/mobile-latest/AuraFit-arm64-v8a.apk",
+        armeabi_v7a: "https://github.com/rokan27/aurafit/releases/download/mobile-latest/AuraFit-armeabi-v7a.apk",
+        x86_64: "https://github.com/rokan27/aurafit/releases/download/mobile-latest/AuraFit-x86_64.apk",
+      };
+      try {
+        const relRes = await origFetch("https://api.github.com/repos/rokan27/aurafit/releases/tags/mobile-latest");
+        const rel = await relRes.json();
+        let latestVer = curVer;
+        let latestBuild = curBuild;
+        const assets = { ...fallbackAssets };
+        let verUrl = null;
+        (rel.assets || []).forEach((a) => {
+          if (a.name === "version.json") verUrl = a.browser_download_url;
+          else if (a.name.includes("arm64-v8a")) assets.arm64_v8a = a.browser_download_url;
+          else if (a.name.includes("armeabi-v7a")) assets.armeabi_v7a = a.browser_download_url;
+          else if (a.name.includes("x86_64")) assets.x86_64 = a.browser_download_url;
+          else if (a.name.includes("universal")) assets.universal = a.browser_download_url;
+        });
+        if (verUrl) {
+          try {
+            const vRes = await origFetch(verUrl);
+            const vJson = await vRes.json();
+            latestVer = vJson.version || latestVer;
+            latestBuild = Number(vJson.version_code || latestBuild);
+          } catch {}
+        } else {
+          const m = String(rel.name || "").match(/v(\d+\.\d+\.\d+)/);
+          if (m) latestVer = m[1];
+        }
+        return jsonRes({
+          current_version: curVer, current_build: curBuild,
+          latest_version: latestVer, latest_build: latestBuild,
+          update_available: isHigher(latestVer, curVer) || latestBuild > curBuild,
+          published_at: rel.published_at || "",
+          release_url: rel.html_url || "https://github.com/rokan27/aurafit/releases/tag/mobile-latest",
+          release_notes: rel.body || "",
+          assets
+        });
+      } catch {
+        return jsonRes({
+          current_version: curVer, current_build: curBuild,
+          latest_version: curVer, latest_build: curBuild,
+          update_available: false, offline: true,
+          release_url: "https://github.com/rokan27/aurafit/releases/tag/mobile-latest",
+          release_notes: "Offline — connect to internet to check for updates.",
+          assets: fallbackAssets
+        });
+      }
+    }
+
     return jsonRes({ ok: true, results: [] });
   };
 })();
