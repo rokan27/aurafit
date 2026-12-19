@@ -1,0 +1,17 @@
+{
+  "name": "AuraFit — AI Nutrition & Smartwatch Sync",
+  "short_name": "AuraFit",
+  "description": "Minimalist calorie, macro, smartwatch telemetry & OpenRouter AI health tracker.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f7f7f5",
+  "theme_color": "#151618",
+  "icons": [
+    {
+      "src": "/static/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

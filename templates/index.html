@@ -1,0 +1,1055 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>AuraFit — Minimal AI Nutrition &amp; Smartwatch Sync</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/static/icons/icon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/css/style.css?v=8" />
+  <script>
+    (function () {
+      var saved = localStorage.getItem("aurafit_theme");
+      var theme = saved || (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.setAttribute("data-theme", theme);
+    })();
+  </script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js" async></script>
+  <script src="/static/js/charts.js?v=8" defer></script>
+  <script src="/static/js/app.js?v=8" defer></script>
+</head>
+<body>
+  <!-- Auth Overlay -->
+  <section id="auth-view" class="auth-shell">
+    <div class="auth-card">
+      <div class="card-head">
+        <div class="brand-lockup">
+          <div class="brand-mark">A</div>
+          <div>
+            <h1>AuraFit</h1>
+            <p class="muted">Minimalist nutrition, smartwatch telemetry &amp; AI insights</p>
+          </div>
+        </div>
+        <button type="button" id="auth-theme-btn" class="btn btn-outline btn-xs" data-theme-toggle title="Switch Light / Dark mode">Dark</button>
+      </div>
+
+      <div class="auth-tabs">
+        <button type="button" class="tab-btn active" data-auth-tab="login">Sign In</button>
+        <button type="button" class="tab-btn" data-auth-tab="register">Create Account</button>
+      </div>
+
+      <form id="auth-form" class="stack-md">
+        <div id="register-name-wrap" class="field hidden">
+          <label for="auth-name">Full Name</label>
+          <input id="auth-name" type="text" placeholder="Aarav Sharma" autocomplete="name" />
+        </div>
+        <div class="field">
+          <label for="auth-email">Email</label>
+          <input id="auth-email" type="email" value="demo@aurafit.app" required autocomplete="email" />
+        </div>
+        <div class="field">
+          <label for="auth-password">Password</label>
+          <input id="auth-password" type="password" value="demo1234" required autocomplete="current-password" />
+        </div>
+        <div class="field">
+          <label for="auth-device">Device Name (for Cross-Device Sync)</label>
+          <input id="auth-device" type="text" placeholder="My Laptop / Android Phone" />
+        </div>
+        <p id="auth-error" class="error-text hidden"></p>
+        <button type="submit" id="auth-submit-btn" class="btn btn-primary btn-full">Sign In</button>
+      </form>
+
+      <div class="demo-hint">
+        <span>Demo account pre-filled with 14 days of meals, smartwatch data &amp; charts:</span>
+        <code>demo@aurafit.app / demo1234</code>
+      </div>
+    </div>
+  </section>
+
+  <!-- App Shell -->
+  <div id="app-shell" class="app-shell hidden">
+    <!-- Left Rail (Desktop / Web) -->
+    <aside class="sidebar">
+      <div class="sidebar-top">
+        <div class="brand-lockup compact">
+          <div class="brand-mark">A</div>
+          <div>
+            <strong>AuraFit</strong>
+            <span class="badge-pill" id="platform-badge">Web</span>
+          </div>
+        </div>
+
+        <nav class="nav-list" aria-label="Primary navigation">
+          <button class="nav-item active" data-view="today">
+            <span class="nav-dot"></span> Today
+          </button>
+          <button class="nav-item" data-view="nutrition">
+            <span class="nav-dot"></span> Nutrition
+          </button>
+          <button class="nav-item" data-view="watch">
+            <span class="nav-dot"></span> Fitness &amp; Watch
+          </button>
+          <button class="nav-item" data-view="report">
+            <span class="nav-dot"></span> AI Insights
+          </button>
+        </nav>
+      </div>
+
+      <div class="sidebar-bottom">
+        <div class="sync-chip" id="sync-status-chip">
+          <span class="pulse-dot"></span>
+          <span id="sync-status-text">Synced</span>
+        </div>
+        <button class="nav-item" data-view="sync">
+          <span class="nav-dot"></span> Account &amp; Sync
+        </button>
+        <div class="sidebar-actions">
+          <button id="theme-toggle-btn" class="btn btn-ghost btn-sm" data-theme-toggle title="Toggle light/dark theme">☾ Dark</button>
+          <button id="logout-btn" class="btn btn-ghost btn-sm">Sign Out</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="main-content">
+      <header class="topbar">
+        <div>
+          <p class="eyebrow" id="greeting-text">Welcome back</p>
+          <h2 id="view-title">Daily Balance</h2>
+        </div>
+
+        <div class="topbar-controls">
+          <div class="date-switcher">
+            <button id="prev-day-btn" class="icon-btn" aria-label="Previous day">&lsaquo;</button>
+            <input id="date-picker" type="date" />
+            <button id="next-day-btn" class="icon-btn" aria-label="Next day">&rsaquo;</button>
+          </div>
+          <button id="topbar-theme-btn" class="btn btn-outline btn-sm" data-theme-toggle title="Toggle Dark / Light Mode">☾ Dark</button>
+          <button id="install-pwa-btn" class="btn btn-outline btn-sm hidden">Install</button>
+          <div class="dropdown-wrap">
+            <button type="button" id="account-menu-btn" class="btn btn-outline btn-sm" aria-expanded="false">
+              Account &#9662;
+            </button>
+            <div id="account-menu-dropdown" class="dropdown-menu hidden">
+              <button type="button" class="dropdown-item" data-view="sync">Profile &amp; TDEE Goals</button>
+              <button type="button" class="dropdown-item" data-view="sync">OpenRouter AI &amp; Devices</button>
+              <button type="button" class="dropdown-item" id="quick-sync-btn">Sync Now</button>
+              <button type="button" class="dropdown-item" id="menu-reminder-btn">Test Hydration Reminder</button>
+              <div class="dropdown-divider"></div>
+              <button type="button" class="dropdown-item danger-text" id="menu-logout-btn">Sign Out</button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <!-- VIEW 1: TODAY -->
+      <section id="view-today" class="view-section active">
+        <div id="smart-coach-banner" class="coach-banner hidden">
+          <div>
+            <strong id="coach-title">Smart Hydration &amp; Protein Check-in</strong>
+            <p class="muted" id="coach-message"></p>
+          </div>
+          <button id="enable-reminders-btn" class="btn btn-outline btn-xs">Enable Reminders</button>
+        </div>
+
+        <div class="bento-grid-top">
+          <!-- Calorie Balance Ring Card -->
+          <article class="card ring-card">
+            <div class="card-head">
+              <h3>Calorie Balance</h3>
+              <span class="streak-pill" id="streak-badge">0d streak</span>
+            </div>
+            <div class="ring-layout">
+              <div id="calorie-ring-container" class="ring-svg-wrap"></div>
+              <div class="ring-stats">
+                <div class="stat-row">
+                  <span class="muted">Goal</span>
+                  <strong class="num" id="stat-goal-kcal">2250</strong>
+                </div>
+                <div class="stat-row">
+                  <span class="muted">Food Intake</span>
+                  <strong class="num" id="stat-food-kcal">0</strong>
+                </div>
+                <div class="stat-row">
+                  <span class="muted">Watch Burn</span>
+                  <strong class="num accent" id="stat-burn-kcal">+0</strong>
+                </div>
+                <div class="divider"></div>
+                <div class="stat-row">
+                  <span class="muted">Net Intake</span>
+                  <strong class="num" id="stat-net-kcal">0</strong>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <!-- Macros Card -->
+          <article class="card">
+            <div class="card-head">
+              <h3>Macronutrients</h3>
+              <span class="muted num" id="fiber-label">0g fiber</span>
+            </div>
+            <div class="macro-stack">
+              <div class="macro-item">
+                <div class="macro-row">
+                  <span>Protein</span>
+                  <span class="num"><strong id="macro-p-val">0</strong> / <span id="macro-p-goal">140</span>g</span>
+                </div>
+                <div class="progress-track"><div id="macro-p-bar" class="progress-fill protein"></div></div>
+              </div>
+              <div class="macro-item">
+                <div class="macro-row">
+                  <span>Carbohydrates</span>
+                  <span class="num"><strong id="macro-c-val">0</strong> / <span id="macro-c-goal">250</span>g</span>
+                </div>
+                <div class="progress-track"><div id="macro-c-bar" class="progress-fill carbs"></div></div>
+              </div>
+              <div class="macro-item">
+                <div class="macro-row">
+                  <span>Healthy Fats</span>
+                  <span class="num"><strong id="macro-f-val">0</strong> / <span id="macro-f-goal">68</span>g</span>
+                </div>
+                <div class="progress-track"><div id="macro-f-bar" class="progress-fill fat"></div></div>
+              </div>
+            </div>
+          </article>
+
+          <!-- Hydration, Weight & Smartwatch Mini Card -->
+          <article class="card">
+            <div class="card-head">
+              <h3>Vitals &amp; Hydration</h3>
+              <span class="muted num" id="watch-mini-device">Watch</span>
+            </div>
+            <div class="vitals-stack">
+              <div class="vital-box">
+                <div>
+                  <span class="muted">Water</span>
+                  <div class="num"><strong id="water-current">0</strong> / <span id="water-target">2500</span> ml</div>
+                </div>
+                <div class="btn-group">
+                  <button class="btn btn-outline btn-xs" data-water="250">+250</button>
+                  <button class="btn btn-outline btn-xs" data-water="500">+500</button>
+                </div>
+              </div>
+              <div class="vital-box">
+                <div>
+                  <span class="muted">Body Weight (kg)</span>
+                  <div class="inline-weight">
+                    <input id="weight-input" type="number" step="0.1" min="25" max="250" />
+                    <button id="save-weight-btn" class="btn btn-outline btn-xs">Save</button>
+                  </div>
+                </div>
+              </div>
+              <div class="vital-box compact-watch">
+                <div>
+                  <span class="muted">Watch Steps &amp; Burn</span>
+                  <div class="num"><strong id="mini-steps">0</strong> steps &middot; <strong id="mini-burn">0</strong> kcal</div>
+                </div>
+                <button id="mini-watch-sync-btn" class="btn btn-primary btn-xs">Sync Watch</button>
+              </div>
+              <div class="vital-box">
+                <div>
+                  <span class="muted">Fasting Window (16:8)</span>
+                  <div class="num"><strong id="fasting-status-text">Eating Window</strong></div>
+                </div>
+                <button id="fasting-toggle-btn" class="btn btn-outline btn-xs">Start Fast</button>
+              </div>
+            </div>
+          </article>
+        </div>
+
+        <!-- Food Logging Workspace -->
+        <div class="today-lower">
+          <article class="card">
+            <div class="card-head">
+              <h3>Log Food &amp; Meals</h3>
+              <div class="dropdown-wrap">
+                <button type="button" id="food-tools-btn" class="btn btn-outline btn-xs" aria-expanded="false">
+                  + Quick Tools &#9662;
+                </button>
+                <div id="food-tools-dropdown" class="dropdown-menu hidden">
+                  <button type="button" class="dropdown-item" id="open-recipe-builder-btn">Recipe &amp; Seed Mix Builder</button>
+                  <button type="button" class="dropdown-item" id="open-photo-ai-btn">AI Meal Photo Estimator</button>
+                  <button type="button" class="dropdown-item" id="scan-cam-btn">Camera Barcode Scanner</button>
+                  <button type="button" class="dropdown-item" id="copy-yesterday-btn">Copy Yesterday's Meals</button>
+                  <button type="button" class="dropdown-item" id="open-custom-food-btn">+ Add Custom Food</button>
+                </div>
+              </div>
+            </div>
+
+            <div id="recipe-builder-panel" class="sub-panel hidden">
+              <div class="card-head">
+                <div>
+                  <strong>Recipe &amp; Seed-Mix Builder</strong>
+                  <div class="muted">Combine Chia, Pumpkin, Flax, Oats or any food — saves full macros &amp; vitamins.</div>
+                </div>
+                <button type="button" id="close-recipe-builder-btn" class="btn btn-ghost btn-xs">Close</button>
+              </div>
+              <div class="recipe-name-row">
+                <input id="recipe-name-input" type="text" placeholder="Recipe name (e.g. Morning Seed Mix)" />
+                <input id="recipe-servings-input" type="number" min="1" max="20" value="1" title="Servings" />
+              </div>
+              <div class="search-bar-row">
+                <input id="recipe-ing-search" type="text" placeholder="Search ingredient (e.g. Chia, Pumpkin, Flax, Milk, Whey)..." />
+                <button type="button" id="recipe-ing-search-btn" class="btn btn-outline btn-sm">Find</button>
+              </div>
+              <div id="recipe-ing-results" class="search-results" style="max-height:150px;"></div>
+              <div id="recipe-draft-list" class="stack-sm"></div>
+              <div id="recipe-live-summary" class="nutr-preview-grid num"></div>
+              <div class="btn-group">
+                <button type="button" id="save-recipe-btn" class="btn btn-primary btn-sm">Save Recipe</button>
+                <button type="button" id="save-and-log-recipe-btn" class="btn btn-outline btn-sm">Save &amp; Log Now</button>
+              </div>
+              <div class="divider"></div>
+              <strong>Saved Recipes (1-Tap Add)</strong>
+              <div id="saved-recipes-list" class="stack-sm"></div>
+            </div>
+
+            <div id="photo-ai-panel" class="sub-panel hidden">
+              <div class="card-head">
+                <strong>AI Meal Photo Estimator</strong>
+                <button type="button" id="close-photo-ai-btn" class="btn btn-ghost btn-xs">Close</button>
+              </div>
+              <div class="photo-ai-controls">
+                <input id="meal-photo-input" type="file" accept="image/*" capture="environment" />
+                <input id="meal-photo-hint" type="text" placeholder="Optional hint (e.g. 2 rotis, paneer bhurji, salad)" />
+                <button type="button" id="analyze-photo-btn" class="btn btn-primary btn-sm">Estimate Macros</button>
+              </div>
+              <img id="meal-photo-preview" class="photo-preview hidden" alt="Meal preview" />
+              <div id="meal-photo-results" class="stack-sm"></div>
+            </div>
+
+            <div id="barcode-cam-panel" class="sub-panel hidden">
+              <div class="card-head">
+                <div>
+                  <strong>Camera Barcode Scanner</strong>
+                  <div class="muted">Works with Indian (890...) &amp; global barcodes</div>
+                </div>
+                <div class="btn-group">
+                  <button type="button" id="nutr-cam-toggle-btn" class="btn btn-primary btn-xs">Start Camera</button>
+                  <button type="button" id="nutr-cam-switch-btn" class="btn btn-outline btn-xs hidden">Flip</button>
+                  <button type="button" id="nutr-torch-btn" class="btn btn-outline btn-xs hidden">Flash</button>
+                  <button type="button" id="close-cam-btn" class="btn btn-ghost btn-xs">Close</button>
+                </div>
+              </div>
+              <div class="scanner-viewport-wrap">
+                <video id="nutr-barcode-video" class="barcode-video" autoplay playsinline muted></video>
+                <div class="scanner-reticle"></div>
+              </div>
+              <p id="nutr-cam-status" class="muted">Tap Start Camera, upload a barcode photo, or enter digits below.</p>
+              <div class="search-bar-row">
+                <select id="nutr-meal-select" aria-label="Scanner meal slot">
+                  <option value="snack">Snack</option>
+                  <option value="breakfast">Breakfast</option>
+                  <option value="lunch">Lunch</option>
+                  <option value="dinner">Dinner</option>
+                </select>
+                <input id="nutr-barcode-input" type="text" placeholder="Enter barcode (e.g. 8901025, 8901022)" />
+                <button type="button" id="nutr-barcode-lookup-btn" class="btn btn-outline btn-sm">Lookup</button>
+                <label class="btn btn-outline btn-sm file-btn">
+                  Scan Image
+                  <input id="nutr-barcode-file" type="file" accept="image/*" class="hidden" />
+                </label>
+              </div>
+              <div id="barcode-preview-card" class="sub-panel hidden"></div>
+            </div>
+
+            <div class="search-bar-row">
+              <select id="meal-type-select" aria-label="Meal slot">
+                <option value="breakfast">Breakfast</option>
+                <option value="lunch">Lunch</option>
+                <option value="dinner">Dinner</option>
+                <option value="snack">Snack</option>
+              </select>
+              <input id="food-search-input" type="text" placeholder="Search Indian or global food (e.g. Paneer, Poha, Dosa, Oats)..." />
+              <button id="food-search-btn" class="btn btn-primary btn-sm">Search</button>
+              <button id="barcode-btn" class="btn btn-outline btn-sm" title="Open barcode lookup">Scan</button>
+            </div>
+
+            <div class="food-filter-bar">
+              <select id="food-cuisine-filter" aria-label="Cuisine provider">
+                <option value="all">All Foods (Indian + Global)</option>
+                <option value="indian" selected>Indian Foods &amp; Brands</option>
+              </select>
+              <select id="food-group-filter" aria-label="Food category">
+                <option value="all">All Categories</option>
+                <option value="breakfast">Breakfast &amp; Tiffin</option>
+                <option value="mains">Dal, Roti, Rice &amp; Sabzi</option>
+                <option value="protein">High Protein</option>
+                <option value="snacks">Snacks &amp; Chaat</option>
+                <option value="beverages">Chai, Coffee &amp; Drinks</option>
+                <option value="seeds">Seeds, Nuts &amp; Superfoods</option>
+                <option value="fruits">Fruits &amp; Vitamin C</option>
+              </select>
+              <select id="food-sort-select" aria-label="Sort foods">
+                <option value="indian_first">Sort: Indian First</option>
+                <option value="fits_remaining">Fits Remaining Macros</option>
+                <option value="protein_desc">Sort: Highest Protein</option>
+                <option value="calories_asc">Sort: Lowest Calories</option>
+                <option value="name_asc">Sort: A to Z</option>
+              </select>
+            </div>
+
+            <div id="custom-food-panel" class="custom-food-panel hidden">
+              <input id="custom-name" type="text" placeholder="Food name" />
+              <input id="custom-serving" type="text" placeholder="Serving (e.g. 1 bowl)" />
+              <input id="custom-kcal" type="number" placeholder="kcal" />
+              <input id="custom-p" type="number" step="0.1" placeholder="Protein g" />
+              <input id="custom-c" type="number" step="0.1" placeholder="Carbs g" />
+              <input id="custom-f" type="number" step="0.1" placeholder="Fat g" />
+              <details class="micro-inputs-details">
+                <summary>+ Optional Vitamins, Caffeine, Sugar &amp; Minerals</summary>
+                <div class="micro-inputs-grid">
+                  <input id="custom-fiber" type="number" step="0.1" placeholder="Fiber (g)" />
+                  <input id="custom-vitc" type="number" step="0.1" placeholder="Vit C (mg)" />
+                  <input id="custom-vitd" type="number" step="0.1" placeholder="Vit D (mcg)" />
+                  <input id="custom-b12" type="number" step="0.1" placeholder="Vit B12 (mcg)" />
+                  <input id="custom-iron" type="number" step="0.1" placeholder="Iron (mg)" />
+                  <input id="custom-calc" type="number" step="1" placeholder="Calcium (mg)" />
+                  <input id="custom-pot" type="number" step="1" placeholder="Potassium (mg)" />
+                  <input id="custom-sod" type="number" step="1" placeholder="Sodium (mg)" />
+                  <input id="custom-sugar" type="number" step="0.1" placeholder="Sugar (g)" />
+                  <input id="custom-caf" type="number" step="1" placeholder="Caffeine (mg)" />
+                  <input id="custom-chol" type="number" step="1" placeholder="Cholesterol (mg)" />
+                </div>
+              </details>
+              <button id="save-custom-food-btn" class="btn btn-primary btn-sm">Add Entry</button>
+            </div>
+
+            <div id="saved-recipes-strip" class="favorites-strip"></div>
+            <div id="favorites-strip" class="favorites-strip"></div>
+            <div id="food-search-results" class="search-results"></div>
+          </article>
+
+          <article class="card">
+            <div class="card-head">
+              <h3>Today's Meals</h3>
+              <span class="muted num" id="meal-count-label">0 items</span>
+            </div>
+            <div id="meal-groups-container" class="meal-groups"></div>
+          </article>
+        </div>
+
+        <!-- Compact Micronutrient & Limit Overview (links to Nutrition tab) -->
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h3>Daily Nutrient Watch</h3>
+              <p class="muted">Highlights vitamins &amp; any item consumed over daily limits.</p>
+            </div>
+            <div class="btn-group">
+              <span class="badge-pill" id="limit-status-badge">Within Limits</span>
+              <button type="button" class="btn btn-outline btn-xs" data-view="nutrition">Nutrition Breakdown &rsaquo;</button>
+            </div>
+          </div>
+          <div id="excess-alerts-box" class="excess-alerts-box hidden"></div>
+          <div id="micronutrients-grid" class="micro-grid"></div>
+        </article>
+      </section>
+
+      <!-- VIEW 2: MYFITNESSPAL-STYLE NUTRITION (CALORIES / NUTRIENTS / MACROS) -->
+      <section id="view-nutrition" class="view-section">
+        <div class="mfp-header-bar">
+          <div class="subtab-bar">
+            <button type="button" class="subtab-btn active" data-nutr-subtab="calories">Calories</button>
+            <button type="button" class="subtab-btn" data-nutr-subtab="nutrients">Nutrients</button>
+            <button type="button" class="subtab-btn" data-nutr-subtab="macros">Macros</button>
+          </div>
+          <div class="subtab-bar">
+            <button type="button" class="subtab-btn active" data-mfp-period="day">Day View</button>
+            <button type="button" class="subtab-btn" data-mfp-period="week">Week Avg</button>
+          </div>
+        </div>
+
+        <!-- MFP PANE 1: CALORIES -->
+        <div id="nutr-pane-calories" class="stack-md">
+          <div class="mfp-split-grid">
+            <article class="card">
+              <div class="card-head">
+                <h3 id="mfp-cal-chart-title">Calories by Meal</h3>
+                <span class="muted num" id="mfp-cal-period-label">Selected Day</span>
+              </div>
+              <div class="mfp-chart-wrap"><canvas id="mfp-calories-chart"></canvas></div>
+            </article>
+
+            <article class="card">
+              <div class="card-head">
+                <h3>Meal Calorie Breakdown</h3>
+                <span class="muted num" id="mfp-cal-goal-pill">Goal: 2250 kcal</span>
+              </div>
+              <div id="mfp-meal-rows" class="mfp-table"></div>
+              <div class="divider"></div>
+              <div class="mfp-summary-rows num">
+                <div class="stat-row"><span class="muted">Total Food Calories</span><strong id="mfp-total-cal">0 kcal</strong></div>
+                <div class="stat-row"><span class="muted">Net Calories (After Watch Burn)</span><strong id="mfp-net-cal">0 kcal</strong></div>
+                <div class="stat-row"><span class="muted">Daily Goal</span><strong id="mfp-goal-cal">2250 kcal</strong></div>
+              </div>
+            </article>
+          </div>
+        </div>
+
+        <!-- MFP PANE 2: NUTRIENTS (TOTAL | GOAL | LEFT) -->
+        <div id="nutr-pane-nutrients" class="stack-md hidden">
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <h3>Nutrients</h3>
+                <p class="muted" id="mfp-nutr-subtitle">Tap any row to see which foods contributed. Negative red "Left" = over daily limit.</p>
+              </div>
+              <div class="btn-group">
+                <span class="badge-pill" id="nutr-adequacy-badge">0 / 18 RDA</span>
+                <select id="nutr-filter-select" class="compact-select" aria-label="Filter nutrients">
+                  <option value="all">All Nutrients</option>
+                  <option value="macros">Macros &amp; Fiber</option>
+                  <option value="minerals">Minerals &amp; Caffeine</option>
+                  <option value="vitamins">All Vitamins (A-K)</option>
+                  <option value="over">Over Daily Limit Only</option>
+                  <option value="low">Low / Under 50% RDA</option>
+                </select>
+              </div>
+            </div>
+            <div id="nutr-excess-detail" class="excess-alerts-box hidden"></div>
+
+            <div class="mfp-table-head">
+              <span>Nutrient</span>
+              <span>Total</span>
+              <span>Goal</span>
+              <span>Left</span>
+            </div>
+            <div id="mfp-nutrients-table" class="mfp-nutrients-table"></div>
+          </article>
+
+          <article class="card">
+            <div class="card-head">
+              <h3>Recommended Indian &amp; Daily Vitamin Boosters</h3>
+              <span class="muted">1-tap fill today's lowest gaps</span>
+            </div>
+            <div id="nutrition-boosters" class="boosters-grid"></div>
+          </article>
+        </div>
+
+        <!-- MFP PANE 3: MACROS -->
+        <div id="nutr-pane-macros" class="stack-md hidden">
+          <div class="mfp-split-grid">
+            <article class="card">
+              <div class="card-head">
+                <h3>Macronutrient Ratio</h3>
+                <span class="muted">Share of total calories</span>
+              </div>
+              <div class="mfp-chart-wrap"><canvas id="mfp-macros-chart"></canvas></div>
+            </article>
+
+            <article class="card">
+              <div class="card-head">
+                <h3>Total vs. Goal %</h3>
+                <span class="muted">Calorie-weighted split</span>
+              </div>
+              <div class="mfp-table-head">
+                <span>Macro</span>
+                <span>Total</span>
+                <span>Actual %</span>
+                <span>Goal %</span>
+              </div>
+              <div id="mfp-macros-table" class="mfp-nutrients-table"></div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 3: FITNESS, GYM PRs, BODY MEASUREMENTS & CHALLENGES -->
+      <section id="view-watch" class="view-section">
+        <div class="subtab-bar">
+          <button type="button" class="subtab-btn active" data-watch-subtab="watch">Watch &amp; Charts</button>
+          <button type="button" class="subtab-btn" data-watch-subtab="gym">Gym Log &amp; PRs</button>
+          <button type="button" class="subtab-btn" data-watch-subtab="body">Body Measurements</button>
+          <button type="button" class="subtab-btn" data-watch-subtab="social">Challenges</button>
+        </div>
+
+        <div id="watch-pane-watch" class="stack-md">
+        <div class="watch-header-grid">
+          <article class="card watch-connect-card">
+            <div class="card-head">
+              <div>
+                <h3>Smartwatch Telemetry</h3>
+                <p class="muted" id="watch-device-label">Not synced yet</p>
+              </div>
+              <div class="btn-group">
+                <button id="ble-connect-btn" class="btn btn-outline btn-sm">Pair BLE HR Watch</button>
+                <button id="simulate-watch-btn" class="btn btn-primary btn-sm">Simulate Watch Sync</button>
+              </div>
+            </div>
+
+            <div class="watch-kpis">
+              <div class="kpi-tile">
+                <span class="muted">Steps</span>
+                <strong class="num" id="watch-steps-kpi">0</strong>
+              </div>
+              <div class="kpi-tile">
+                <span class="muted">Active Burn</span>
+                <strong class="num accent" id="watch-kcal-kpi">0 kcal</strong>
+              </div>
+              <div class="kpi-tile">
+                <span class="muted">Avg / Rest HR</span>
+                <strong class="num" id="watch-hr-kpi">-- / -- bpm</strong>
+              </div>
+              <div class="kpi-tile">
+                <span class="muted">Sleep &amp; Workout</span>
+                <strong class="num" id="watch-sleep-kpi">0h &middot; 0m</strong>
+              </div>
+            </div>
+
+            <form id="manual-watch-form" class="watch-form-grid">
+              <div class="field"><label>Steps</label><input id="w-steps" type="number" min="0" /></div>
+              <div class="field"><label>Active kcal</label><input id="w-kcal" type="number" min="0" /></div>
+              <div class="field"><label>Avg HR</label><input id="w-hr" type="number" min="40" max="220" /></div>
+              <div class="field"><label>Sleep (hrs)</label><input id="w-sleep" type="number" step="0.1" min="0" max="24" /></div>
+              <div class="field"><label>Workout (min)</label><input id="w-min" type="number" min="0" /></div>
+              <div class="field">
+                <label>Activity</label>
+                <select id="w-type">
+                  <option>Walking</option>
+                  <option>Running</option>
+                  <option>Strength</option>
+                  <option>Cycling</option>
+                  <option>HIIT</option>
+                  <option>Yoga</option>
+                  <option>Badminton</option>
+                </select>
+              </div>
+              <div class="field watch-save-col">
+                <label>&nbsp;</label>
+                <button type="submit" class="btn btn-outline btn-sm btn-full">Save Watch Log</button>
+              </div>
+            </form>
+
+            <details class="import-details">
+              <summary>Import Smartwatch CSV / JSON Export (Apple Health, Health Connect, Fitbit)</summary>
+              <textarea id="watch-import-text" rows="3" placeholder="date,steps,active_calories,avg_hr,sleep_hours,workout_minutes,workout_type&#10;2026-12-16,10200,440,79,7.5,45,Running"></textarea>
+              <button id="watch-import-btn" class="btn btn-outline btn-xs">Import Telemetry</button>
+            </details>
+          </article>
+        </div>
+
+        <div class="charts-grid">
+          <article class="card chart-card">
+            <div class="card-head">
+              <h3>Calorie Intake vs. Active Burn</h3>
+              <select id="chart-range-select" aria-label="Chart range">
+                <option value="7">7 Days</option>
+                <option value="14" selected>14 Days</option>
+                <option value="30">30 Days</option>
+              </select>
+            </div>
+            <div class="chart-canvas-wrap"><canvas id="calories-chart"></canvas></div>
+          </article>
+
+          <article class="card chart-card">
+            <div class="card-head">
+              <h3>Weight Progression (kg)</h3>
+              <span class="muted num" id="weight-goal-chip">Target: -- kg</span>
+            </div>
+            <div class="chart-canvas-wrap"><canvas id="weight-chart"></canvas></div>
+          </article>
+
+          <article class="card chart-card">
+            <div class="card-head">
+              <h3>Smartwatch Steps &amp; Heart Rate</h3>
+              <span class="muted">Dual-axis wearable trend</span>
+            </div>
+            <div class="chart-canvas-wrap"><canvas id="watch-chart"></canvas></div>
+          </article>
+
+          <article class="card chart-card">
+            <div class="card-head">
+              <h3>28-Day Consistency Heatmap</h3>
+              <span class="muted">Goal adherence</span>
+            </div>
+            <div id="heatmap-grid" class="heatmap-grid"></div>
+            <div class="heatmap-legend">
+              <span class="muted">Less</span>
+              <span class="hm-cell l0"></span>
+              <span class="hm-cell l1"></span>
+              <span class="hm-cell l2"></span>
+              <span class="hm-cell l3"></span>
+              <span class="muted">Goal Hit</span>
+            </div>
+          </article>
+        </div>
+        </div>
+
+        <!-- PANE 2: GYM WORKOUT TRACKER & PRs -->
+        <div id="watch-pane-gym" class="stack-md hidden">
+          <div class="mfp-split-grid">
+            <article class="card">
+              <div class="card-head">
+                <h3>Log Gym Set &amp; Weight</h3>
+                <span class="muted">Auto-calculates Volume &amp; Est. 1RM</span>
+              </div>
+              <form id="gym-log-form" class="form-grid">
+                <div class="field span-2">
+                  <label>Exercise</label>
+                  <input id="gym-exercise" type="text" list="gym-presets" placeholder="e.g. Barbell Bench Press" required />
+                  <datalist id="gym-presets">
+                    <option value="Barbell Bench Press"></option>
+                    <option value="Barbell Squat"></option>
+                    <option value="Deadlift"></option>
+                    <option value="Overhead Dumbbell Press"></option>
+                    <option value="Pull-Ups (Weighted)"></option>
+                    <option value="Barbell Row"></option>
+                    <option value="Incline Dumbbell Press"></option>
+                    <option value="Leg Press"></option>
+                    <option value="Lateral Raises"></option>
+                    <option value="Bicep Barbell Curl"></option>
+                  </datalist>
+                </div>
+                <div class="field">
+                  <label>Muscle Group</label>
+                  <select id="gym-muscle">
+                    <option>Chest</option>
+                    <option>Back</option>
+                    <option>Legs</option>
+                    <option>Shoulders</option>
+                    <option>Arms</option>
+                    <option>Core</option>
+                    <option>Full Body</option>
+                  </select>
+                </div>
+                <div class="field"><label>Weight (kg)</label><input id="gym-weight" type="number" step="0.5" min="0" value="40" /></div>
+                <div class="field"><label>Sets</label><input id="gym-sets" type="number" min="1" max="30" value="4" /></div>
+                <div class="field"><label>Reps</label><input id="gym-reps" type="number" min="1" max="100" value="8" /></div>
+                <div class="field"><label>Rest (sec)</label><input id="gym-rest" type="number" min="0" step="15" value="90" /></div>
+                <div class="field"><label>Notes</label><input id="gym-notes" type="text" placeholder="RPE 8, clean form" /></div>
+                <div class="field span-2">
+                  <button type="submit" class="btn btn-primary">Log Exercise</button>
+                </div>
+              </form>
+            </article>
+
+            <article class="card">
+              <div class="card-head">
+                <h3>Personal Records (PR Wall)</h3>
+                <span class="streak-pill" id="gym-pr-count">0 PRs</span>
+              </div>
+              <div id="gym-prs-grid" class="boosters-grid"></div>
+            </article>
+          </div>
+
+          <article class="card">
+            <div class="card-head">
+              <h3>Workout History</h3>
+              <span class="muted" id="gym-day-volume">0 kg volume</span>
+            </div>
+            <div id="gym-history-list" class="stack-sm"></div>
+          </article>
+        </div>
+
+        <!-- PANE 3: BODY MEASUREMENTS -->
+        <div id="watch-pane-body" class="stack-md hidden">
+          <div class="mfp-split-grid">
+            <article class="card">
+              <div class="card-head">
+                <h3>Log Body Measurements (cm)</h3>
+                <span class="muted">Calculates Body Fat % &amp; WHtR</span>
+              </div>
+              <form id="body-meas-form" class="form-grid">
+                <div class="field"><label>Waist (cm)</label><input id="bm-waist" type="number" step="0.1" /></div>
+                <div class="field"><label>Chest (cm)</label><input id="bm-chest" type="number" step="0.1" /></div>
+                <div class="field"><label>Arms (cm)</label><input id="bm-arms" type="number" step="0.1" /></div>
+                <div class="field"><label>Hips (cm)</label><input id="bm-hips" type="number" step="0.1" /></div>
+                <div class="field"><label>Thighs (cm)</label><input id="bm-thighs" type="number" step="0.1" /></div>
+                <div class="field"><label>Neck (cm)</label><input id="bm-neck" type="number" step="0.1" /></div>
+                <div class="field span-2">
+                  <button type="submit" class="btn btn-primary">Save Measurements</button>
+                </div>
+              </form>
+            </article>
+
+            <article class="card">
+              <div class="card-head">
+                <h3>Body Composition Snapshot</h3>
+                <span class="badge-pill" id="bm-whtr-badge">WHtR --</span>
+              </div>
+              <div class="watch-kpis" id="bm-kpis"></div>
+            </article>
+          </div>
+
+          <article class="card">
+            <div class="card-head">
+              <h3>Measurement History</h3>
+            </div>
+            <div id="bm-history-list" class="stack-sm"></div>
+          </article>
+        </div>
+
+        <!-- PANE 4: SOCIAL CHALLENGES & LEADERBOARD -->
+        <div id="watch-pane-social" class="stack-md hidden">
+          <div class="mfp-split-grid">
+            <article class="card">
+              <div class="card-head">
+                <h3>Create Campus / Friend Challenge</h3>
+              </div>
+              <form id="create-challenge-form" class="form-grid">
+                <div class="field span-2"><label>Challenge Title</label><input id="ch-title" type="text" placeholder="e.g. Hostel 10K Steps Week" required /></div>
+                <div class="field">
+                  <label>Metric</label>
+                  <select id="ch-metric">
+                    <option value="steps">7-Day Total Steps</option>
+                    <option value="volume">7-Day Gym Volume (kg)</option>
+                    <option value="logs">14-Day Meals Logged</option>
+                  </select>
+                </div>
+                <div class="field"><label>Target</label><input id="ch-target" type="number" min="1" value="60000" /></div>
+                <div class="field span-2"><button type="submit" class="btn btn-primary btn-sm">Create Challenge</button></div>
+              </form>
+            </article>
+
+            <article class="card">
+              <div class="card-head">
+                <h3>Join by Invite Code</h3>
+              </div>
+              <div class="search-bar-row" style="grid-template-columns:1fr auto;">
+                <input id="join-code-input" type="text" placeholder="Enter code (e.g. STEPS70K, IRON12K)" />
+                <button type="button" id="join-code-btn" class="btn btn-outline btn-sm">Join</button>
+              </div>
+              <p class="muted">Rankings update live from every member's synced smartwatch steps, gym volume, and food logs.</p>
+            </article>
+          </div>
+
+          <div id="challenges-list" class="charts-grid"></div>
+        </div>
+      </section>
+
+      <!-- VIEW 4: OPENROUTER AI INSIGHTS & GROCERY PLANNER -->
+      <section id="view-report" class="view-section">
+        <div class="subtab-bar">
+          <button type="button" class="subtab-btn active" data-ai-subtab="health">Health &amp; Nutrition Report</button>
+          <button type="button" class="subtab-btn" data-ai-subtab="grocery">Weekly Grocery &amp; Meal Prep</button>
+        </div>
+
+        <div id="ai-pane-health" class="stack-md">
+          <article class="card report-toolbar">
+            <div>
+              <h3>OpenRouter AI Health &amp; Nutrition Report</h3>
+              <p class="muted">Synthesizes your calorie intake, macros, vitamins, sleep, heart rate &amp; smartwatch burn.</p>
+            </div>
+            <div class="btn-group">
+              <select id="report-days-select" class="compact-select">
+                <option value="7">Last 7 Days</option>
+                <option value="14" selected>Last 14 Days</option>
+                <option value="30">Last 30 Days</option>
+              </select>
+              <button id="generate-report-btn" class="btn btn-primary btn-sm">Generate AI Report</button>
+              <button id="print-report-btn" class="btn btn-outline btn-sm">Export PDF</button>
+            </div>
+          </article>
+
+          <div id="report-notice" class="notice-banner hidden"></div>
+          <div id="report-output" class="report-output"></div>
+
+          <article class="card">
+            <div class="card-head">
+              <h3>Saved Report History</h3>
+            </div>
+            <div id="report-history-list" class="history-list"></div>
+          </article>
+        </div>
+
+        <div id="ai-pane-grocery" class="stack-md hidden">
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <h3>Weekly AI Grocery &amp; Meal Prep Generator</h3>
+                <p class="muted">Turns your calorie &amp; macro goals into a 7-day shopping checklist.</p>
+              </div>
+              <div class="btn-group">
+                <select id="grocery-diet-select" class="compact-select" aria-label="Diet preference">
+                  <option value="balanced">Balanced (All)</option>
+                  <option value="vegetarian">Vegetarian / High-Protein</option>
+                  <option value="eggetarian">Eggetarian</option>
+                  <option value="non_veg">High-Protein Non-Veg</option>
+                </select>
+                <button id="generate-grocery-btn" class="btn btn-primary btn-sm">Generate Grocery Plan</button>
+              </div>
+            </div>
+            <div id="grocery-output" class="grocery-output"></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- VIEW 4: SYNC & PROFILE -->
+      <section id="view-sync" class="view-section">
+        <div class="sync-grid">
+          <article class="card">
+            <div class="card-head">
+              <h3>Profile &amp; TDEE Goal Calculator</h3>
+              <span class="muted">Auto-calculates calories &amp; macros</span>
+            </div>
+            <form id="profile-form" class="form-grid">
+              <div class="field"><label>Name</label><input id="p-name" type="text" /></div>
+              <div class="field"><label>Age</label><input id="p-age" type="number" min="12" max="100" /></div>
+              <div class="field">
+                <label>Gender</label>
+                <select id="p-gender">
+                  <option value="male">Male</option>
+                  <option value="female">Female</option>
+                  <option value="other">Other</option>
+                </select>
+              </div>
+              <div class="field"><label>Height (cm)</label><input id="p-height" type="number" step="0.5" /></div>
+              <div class="field"><label>Current Weight (kg)</label><input id="p-weight" type="number" step="0.1" /></div>
+              <div class="field"><label>Target Weight (kg)</label><input id="p-target-weight" type="number" step="0.1" /></div>
+              <div class="field">
+                <label>Activity Level</label>
+                <select id="p-activity">
+                  <option value="sedentary">Sedentary (Desk)</option>
+                  <option value="light">Light (1-3x/wk)</option>
+                  <option value="moderate">Moderate (3-5x/wk)</option>
+                  <option value="active">Active (6-7x/wk)</option>
+                  <option value="athlete">Athlete (2x/day)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Goal</label>
+                <select id="p-goal">
+                  <option value="lose">Fat Loss (-450 kcal)</option>
+                  <option value="lean_lose">Lean Cut (-250 kcal)</option>
+                  <option value="maintain">Maintain</option>
+                  <option value="gain">Lean Bulk (+300 kcal)</option>
+                </select>
+              </div>
+              <div class="field"><label>Daily Steps Target</label><input id="p-steps" type="number" step="500" /></div>
+              <div class="field span-2">
+                <label class="grocery-check">
+                  <input id="p-custom-macro-toggle" type="checkbox" />
+                  <span>Use Custom Calorie &amp; Macro Grams (instead of auto-TDEE)</span>
+                </label>
+              </div>
+              <div id="p-custom-macro-grid" class="form-grid span-2 hidden">
+                <div class="field"><label>Daily Calories (kcal)</label><input id="p-cal-custom" type="number" min="1000" /></div>
+                <div class="field"><label>Protein Goal (g)</label><input id="p-prot-custom" type="number" min="20" /></div>
+                <div class="field"><label>Carbs Goal (g)</label><input id="p-carb-custom" type="number" min="0" /></div>
+                <div class="field"><label>Fat Goal (g)</label><input id="p-fat-custom" type="number" min="10" /></div>
+              </div>
+              <div class="field span-2">
+                <button type="submit" class="btn btn-primary">Save Targets</button>
+              </div>
+            </form>
+          </article>
+
+          <div class="stack-md">
+            <article class="card">
+              <div class="card-head">
+                <h3>OpenRouter Free AI Settings</h3>
+                <span class="badge-pill" id="ai-key-status">Local Fallback</span>
+              </div>
+              <form id="ai-settings-form" class="stack-sm">
+                <div class="field">
+                  <label>OpenRouter API Key (Free at openrouter.ai)</label>
+                  <input id="p-or-key" type="password" placeholder="sk-or-v1-..." />
+                </div>
+                <div class="field">
+                  <label>Free Model</label>
+                  <select id="p-or-model">
+                    <option value="meta-llama/llama-3.3-70b-instruct:free">Llama 3.3 70B Instruct (:free)</option>
+                    <option value="google/gemma-3-27b-it:free">Gemma 3 27B IT (:free)</option>
+                    <option value="qwen/qwen-2.5-72b-instruct:free">Qwen 2.5 72B Instruct (:free)</option>
+                    <option value="deepseek/deepseek-r1-0528:free">DeepSeek R1 (:free)</option>
+                  </select>
+                </div>
+                <div class="btn-group">
+                  <button type="submit" class="btn btn-primary btn-sm">Save AI Key</button>
+                  <button type="button" id="clear-ai-key-btn" class="btn btn-ghost btn-sm">Clear Key</button>
+                </div>
+              </form>
+            </article>
+
+            <article class="card">
+              <div class="card-head">
+                <h3>Connected Devices &amp; Cloud Backup</h3>
+                <span class="muted">Web &middot; Desktop &middot; Android</span>
+              </div>
+              <div class="lan-box">
+                <div>
+                  <span class="muted">Android Wi-Fi Sync URL</span>
+                  <div class="num"><strong id="lan-url-text">http://127.0.0.1:5050</strong></div>
+                </div>
+                <button type="button" id="copy-lan-url-btn" class="btn btn-outline btn-xs">Copy URL</button>
+              </div>
+              <div id="devices-list" class="devices-list"></div>
+              <div class="btn-group">
+                <button type="button" id="test-reminder-btn" class="btn btn-outline btn-xs">Test Reminder Notification</button>
+                <button type="button" id="export-csv-btn" class="btn btn-outline btn-xs">Export Nutrition CSV</button>
+                <button type="button" id="export-backup-btn" class="btn btn-outline btn-xs">Export JSON Backup</button>
+                <label class="btn btn-outline btn-xs file-btn">
+                  Restore Backup
+                  <input id="import-backup-input" type="file" accept=".json,application/json" class="hidden" />
+                </label>
+              </div>
+              <p class="muted small-note">
+                Sign in with the same email on Desktop (<code>python desktop_app.py</code>) and Android Chrome/PWA at the Wi-Fi URL above, or deploy to Render/Supabase for anywhere-sync.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Mobile / Android Bottom Tab Bar (4 tidy core tabs) -->
+    <nav class="mobile-nav" aria-label="Mobile navigation">
+      <button class="mobile-nav-item active" data-view="today">Today</button>
+      <button class="mobile-nav-item" data-view="nutrition">Nutrition</button>
+      <button class="mobile-nav-item" data-view="watch">Fitness</button>
+      <button class="mobile-nav-item" data-view="report">AI</button>
+    </nav>
+  </div>
+
+  <!-- Portion & Weight/Volume Adjuster Modal -->
+  <div id="portion-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="portion-title">
+    <div class="modal-card">
+      <div class="card-head">
+        <div>
+          <h3 id="portion-title">Adjust Portion</h3>
+          <p class="muted" id="portion-subtitle">Per 100 ml</p>
+        </div>
+        <button type="button" id="portion-close-btn" class="btn btn-ghost btn-xs">✕</button>
+      </div>
+
+      <div class="portion-controls-grid">
+        <div class="field">
+          <label for="portion-meal-select">Meal</label>
+          <select id="portion-meal-select">
+            <option value="breakfast">Breakfast</option>
+            <option value="lunch">Lunch</option>
+            <option value="dinner">Dinner</option>
+            <option value="snack">Snack</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="portion-amount-input">Amount / Weight</label>
+          <input id="portion-amount-input" type="number" step="any" min="0.1" value="200" />
+        </div>
+        <div class="field">
+          <label for="portion-unit-select">Unit</label>
+          <select id="portion-unit-select"></select>
+        </div>
+      </div>
+
+      <div id="portion-presets" class="favorites-strip"></div>
+      <div id="portion-warning" class="excess-alerts-box hidden"></div>
+      <div id="portion-preview-grid" class="nutr-preview-grid num"></div>
+
+      <div class="btn-group" style="justify-content:flex-end;">
+        <button type="button" id="portion-cancel-btn" class="btn btn-outline btn-sm">Cancel</button>
+        <button type="button" id="portion-confirm-btn" class="btn btn-primary btn-sm">Add to Meal</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+</body>
+</html>
