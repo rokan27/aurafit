@@ -50,14 +50,26 @@ python desktop_app.py
 ```
 This launches the local sync server and opens AuraFit in a clean standalone Desktop application window (via Edge/Chrome `--app` mode, or system browser fallback).
 
-### 3. Run & Sync on Android (Same Wi-Fi)
-1. Start `python app.py` on your PC (`0.0.0.0:5050` is enabled).
-2. Find your PC's local IP (`ipconfig`, e.g., `192.168.1.15`).
-3. Open `http://<YOUR-PC-IP>:5050` in Chrome on your Android phone.
-4. Tap **Install App / Add to Home Screen** to install it as an Android PWA.
-5. Sign in with the **same account** on Web, Desktop, and Android — all food logs, smartwatch data, and AI reports sync automatically!
+### 3. Mobile Variant (Android Multi-ABI APKs + Universal PWA)
+**Option A — Native Android APKs (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `universal`)**
+- The `mobile/android/` Gradle project configures ABI splits for every Android architecture (`armeabi-v7a`, `arm64-v8a`, `x86_64`, and `universal`).
+- Every push to `main` automatically compiles all 4 installable `.apk` builds via GitHub Actions (`.github/workflows/build-android-apks.yml`) and publishes them under **GitHub Releases (`mobile-latest`)**:
+  - `AuraFit-arm64-v8a.apk` (64-bit Android phones)
+  - `AuraFit-armeabi-v7a.apk` (32-bit ARM phones)
+  - `AuraFit-x86_64.apk` (x86_64 tablets / emulators / Chromebooks)
+  - `AuraFit-universal.apk` (Works on every Android device)
+- Open the APK on your phone and enter your PC's Wi-Fi URL (`http://<YOUR-PC-IP>:5050`) or hosted server URL.
 
-### 4. Optional: Enable Live OpenRouter Free AI Reports
+**Option B — Zero-Install PWA on Android & iOS (Same Wi-Fi)**
+1. Start `python app.py` on your PC (`0.0.0.0:5050` is enabled).
+2. Find your PC's local IP (`ipconfig`, e.g., `192.168.1.15`), or copy it from **Account & Sync**.
+3. Open `http://<YOUR-PC-IP>:5050` in Chrome on your phone.
+4. Tap **Install Mobile App (PWA)** or Chrome's **Add to Home Screen** — works across all CPU architectures with zero compatibility issues.
+
+### 4. New User Onboarding & Live BMI
+- New accounts automatically launch a 3-step **Introductory Onboarding Wizard** capturing fitness goal, activity level, age, gender, height, current weight, and target weight with a live **BMI calculator + healthy weight range** and **Mifflin-St Jeor** daily calorie/macro plan.
+
+### 5. Optional: Enable Live OpenRouter Free AI Reports
 1. Get a free API key from [openrouter.ai](https://openrouter.ai/).
 2. Either paste it inside **Settings -> OpenRouter AI** in the app UI, or copy `.env.example` to `.env` and set `OPENROUTER_API_KEY=your_key`.
 3. Choose any `:free` model on OpenRouter (or leave the default). Without a key, AuraFit automatically uses its built-in smart rule-based report generator so every feature still works offline.

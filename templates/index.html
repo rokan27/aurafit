@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/css/style.css?v=8" />
+  <link rel="stylesheet" href="/static/css/style.css?v=9" />
   <script>
     (function () {
       var saved = localStorage.getItem("aurafit_theme");
@@ -20,8 +20,8 @@
     })();
   </script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js" async></script>
-  <script src="/static/js/charts.js?v=8" defer></script>
-  <script src="/static/js/app.js?v=8" defer></script>
+  <script src="/static/js/charts.js?v=9" defer></script>
+  <script src="/static/js/app.js?v=9" defer></script>
 </head>
 <body>
   <!-- Auth Overlay -->
@@ -886,8 +886,11 @@
         <div class="sync-grid">
           <article class="card">
             <div class="card-head">
-              <h3>Profile &amp; TDEE Goal Calculator</h3>
-              <span class="muted">Auto-calculates calories &amp; macros</span>
+              <div>
+                <h3>Profile &amp; TDEE Goal Calculator</h3>
+                <span class="muted" id="profile-bmi-summary">Auto-calculates calories, BMI &amp; macros</span>
+              </div>
+              <button type="button" id="rerun-onboarding-btn" class="btn btn-outline btn-xs">Intro &amp; BMI Wizard</button>
             </div>
             <form id="profile-form" class="form-grid">
               <div class="field"><label>Name</label><input id="p-name" type="text" /></div>
@@ -994,6 +997,26 @@
                 Sign in with the same email on Desktop (<code>python desktop_app.py</code>) and Android Chrome/PWA at the Wi-Fi URL above, or deploy to Render/Supabase for anywhere-sync.
               </p>
             </article>
+
+            <article class="card">
+              <div class="card-head">
+                <h3>Mobile App &amp; Multi-ABI APKs</h3>
+                <span class="badge-pill">Android &middot; iOS</span>
+              </div>
+              <p class="muted small-note" style="margin-top:0;">
+                Install AuraFit on any phone architecture without compatibility errors: use <strong>1-Tap PWA Install</strong> (all CPUs) or download an Android ABI build from GitHub Releases.
+              </p>
+              <div class="btn-group">
+                <button type="button" id="pwa-install-btn" class="btn btn-primary btn-xs">Install Mobile App (PWA)</button>
+                <a class="btn btn-outline btn-xs" href="https://github.com/rokan27/aurafit/releases" target="_blank" rel="noopener">Android APKs (arm64 / armeabi-v7a / x86_64)</a>
+              </div>
+              <div class="abi-chips-row">
+                <span class="badge-pill">arm64-v8a (64-bit)</span>
+                <span class="badge-pill">armeabi-v7a (32-bit)</span>
+                <span class="badge-pill">x86_64</span>
+                <span class="badge-pill">Universal APK</span>
+              </div>
+            </article>
           </div>
         </div>
       </section>
@@ -1046,6 +1069,154 @@
       <div class="btn-group" style="justify-content:flex-end;">
         <button type="button" id="portion-cancel-btn" class="btn btn-outline btn-sm">Cancel</button>
         <button type="button" id="portion-confirm-btn" class="btn btn-primary btn-sm">Add to Meal</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Introductory Onboarding & BMI Setup Modal -->
+  <div id="onboarding-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ob-title">
+    <div class="modal-card onboarding-card">
+      <div class="card-head">
+        <div>
+          <p class="eyebrow" id="ob-step-pill">Step 1 of 3 &middot; Welcome to AuraFit</p>
+          <h3 id="ob-title">Let's Personalize Your Plan</h3>
+        </div>
+        <button type="button" id="ob-skip-btn" class="btn btn-ghost btn-xs">Skip</button>
+      </div>
+
+      <div class="ob-progress-track">
+        <div id="ob-progress-fill" class="ob-progress-fill" style="width: 33%;"></div>
+      </div>
+
+      <!-- Step 1: Welcome Intro & Goal -->
+      <div id="ob-step-1" class="stack-md">
+        <div class="ob-intro-grid">
+          <div class="ob-intro-pill">
+            <strong>Indian + Global Foods</strong>
+            <span>62 curated items, ml/Litre/kg scaler &amp; <code>890...</code> barcodes</span>
+          </div>
+          <div class="ob-intro-pill">
+            <strong>23 Micronutrients</strong>
+            <span>Vitamins, Iron, Calcium, Caffeine &amp; Sodium RDA warnings</span>
+          </div>
+          <div class="ob-intro-pill">
+            <strong>Watch + Free AI</strong>
+            <span>BLE heart rate sync, Gym PRs &amp; OpenRouter health insights</span>
+          </div>
+        </div>
+
+        <div class="field">
+          <label>What is your primary goal?</label>
+          <div class="ob-choice-grid" id="ob-goal-grid">
+            <button type="button" class="ob-choice-card" data-ob-goal="lose">
+              <strong>Fat Loss</strong>
+              <span>-450 kcal daily deficit</span>
+            </button>
+            <button type="button" class="ob-choice-card active" data-ob-goal="lean_lose">
+              <strong>Lean Cut</strong>
+              <span>-250 kcal gentle recomposition</span>
+            </button>
+            <button type="button" class="ob-choice-card" data-ob-goal="maintain">
+              <strong>Maintain Weight</strong>
+              <span>Balanced maintenance TDEE</span>
+            </button>
+            <button type="button" class="ob-choice-card" data-ob-goal="gain">
+              <strong>Lean Muscle Gain</strong>
+              <span>+300 kcal controlled surplus</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="ob-activity">Weekly Activity Level</label>
+          <select id="ob-activity">
+            <option value="sedentary">Sedentary (Desk job, minimal exercise)</option>
+            <option value="light">Light (1-3 workouts / week)</option>
+            <option value="moderate" selected>Moderate (3-5 workouts / week)</option>
+            <option value="active">Active (6-7 workouts / week)</option>
+            <option value="athlete">Athlete (2x daily training)</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Step 2: Body Stats & Live BMI Calculator -->
+      <div id="ob-step-2" class="stack-md hidden">
+        <div class="form-grid">
+          <div class="field">
+            <label for="ob-age">Age</label>
+            <input id="ob-age" type="number" min="12" max="100" value="21" />
+          </div>
+          <div class="field">
+            <label for="ob-gender">Gender</label>
+            <select id="ob-gender">
+              <option value="male">Male</option>
+              <option value="female">Female</option>
+              <option value="other">Other</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="ob-height">Height (cm)</label>
+            <input id="ob-height" type="number" step="0.5" min="100" max="240" value="172" />
+          </div>
+          <div class="field">
+            <label for="ob-weight">Current Weight (kg)</label>
+            <input id="ob-weight" type="number" step="0.1" min="30" max="250" value="70" />
+          </div>
+          <div class="field">
+            <label for="ob-target-weight">Target Weight (kg)</label>
+            <input id="ob-target-weight" type="number" step="0.1" min="30" max="250" value="68" />
+          </div>
+          <div class="field">
+            <label for="ob-steps">Daily Steps Target</label>
+            <input id="ob-steps" type="number" step="500" min="2000" max="30000" value="9000" />
+          </div>
+        </div>
+
+        <div class="bmi-card">
+          <div class="bmi-top">
+            <div>
+              <span class="muted">Live Body Mass Index (BMI)</span>
+              <div class="bmi-score-row">
+                <strong id="ob-bmi-value" class="num">23.7</strong>
+                <span id="ob-bmi-category" class="badge-pill">Normal</span>
+              </div>
+            </div>
+            <div style="text-align:right;">
+              <span class="muted">Healthy Range</span>
+              <div id="ob-bmi-range" class="num"><strong>54.7 – 73.7 kg</strong></div>
+            </div>
+          </div>
+          <div class="bmi-scale-bar">
+            <div id="ob-bmi-marker" class="bmi-marker" style="left: 48%;"></div>
+          </div>
+          <div class="bmi-scale-labels">
+            <span>Under (&lt;18.5)</span>
+            <span>Normal (18.5–24.9)</span>
+            <span>Over (25–29.9)</span>
+            <span>Obese (30+)</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Step 3: Personalized Summary -->
+      <div id="ob-step-3" class="stack-md hidden">
+        <div class="ob-summary-hero">
+          <span class="muted">Recommended Daily Calorie Target</span>
+          <div id="ob-preview-kcal" class="ob-big-kcal num">2,250 kcal</div>
+          <span id="ob-preview-bmi-note" class="muted">BMI 23.7 (Normal) &middot; Goal: Lean Cut</span>
+        </div>
+        <div class="nutr-preview-grid num" id="ob-preview-macros"></div>
+        <p class="muted small-note" style="margin:0;">
+          Calculated with the <strong>Mifflin-St Jeor</strong> equation. You can fine-tune or set custom macro grams anytime in <strong>Account &amp; Sync</strong>.
+        </p>
+      </div>
+
+      <div class="btn-group" style="justify-content:space-between;">
+        <button type="button" id="ob-back-btn" class="btn btn-outline btn-sm hidden">Back</button>
+        <div class="btn-group" style="margin-left:auto;">
+          <button type="button" id="ob-next-btn" class="btn btn-primary btn-sm">Next: Body &amp; BMI</button>
+          <button type="button" id="ob-finish-btn" class="btn btn-primary btn-sm hidden">Start Tracking</button>
+        </div>
       </div>
     </div>
   </div>

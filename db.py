@@ -91,6 +91,27 @@ def calculate_targets(
     }
 
 
+def calculate_bmi(height_cm: float, weight_kg: float) -> dict[str, Any]:
+    """Compute BMI, category label, and healthy weight range from height and weight."""
+    h_m = max(0.8, float(height_cm or 170.0) / 100.0)
+    w_kg = max(25.0, float(weight_kg or 70.0))
+    bmi = round(w_kg / (h_m * h_m), 1)
+    if bmi < 18.5:
+        category = "Underweight"
+    elif bmi < 25.0:
+        category = "Normal"
+    elif bmi < 30.0:
+        category = "Overweight"
+    else:
+        category = "Obese"
+    return {
+        "bmi": bmi,
+        "bmi_category": category,
+        "healthy_weight_min_kg": round(18.5 * h_m * h_m, 1),
+        "healthy_weight_max_kg": round(24.9 * h_m * h_m, 1),
+    }
+
+
 MICRONUTRIENT_COLUMNS: tuple[str, ...] = (
     "vitamin_a_mcg",
     "vitamin_c_mg",
@@ -261,6 +282,7 @@ def init_db() -> None:
                 openrouter_model TEXT NOT NULL DEFAULT 'meta-llama/llama-3.3-70b-instruct:free',
                 fasting_start_iso TEXT NOT NULL DEFAULT '',
                 fasting_goal_hours INTEGER NOT NULL DEFAULT 16,
+                onboarding_completed INTEGER NOT NULL DEFAULT 0,
                 updated_at TEXT NOT NULL
             );
 
@@ -415,6 +437,8 @@ def init_db() -> None:
             conn.execute("ALTER TABLE profiles ADD COLUMN fasting_start_iso TEXT NOT NULL DEFAULT ''")
         if "fasting_goal_hours" not in prof_cols:
             conn.execute("ALTER TABLE profiles ADD COLUMN fasting_goal_hours INTEGER NOT NULL DEFAULT 16")
+        if "onboarding_completed" not in prof_cols:
+            conn.execute("ALTER TABLE profiles ADD COLUMN onboarding_completed INTEGER NOT NULL DEFAULT 1")
 
         existing = conn.execute(
             "SELECT id FROM users WHERE email = ?", ("demo@aurafit.app",)
@@ -520,8 +544,9 @@ def seed_demo_account(conn: sqlite3.Connection) -> None:
         INSERT INTO profiles (
             user_id, age, gender, height_cm, weight_kg, target_weight_kg,
             activity_level, goal, daily_calories, protein_g, carbs_g, fat_g,
-            water_ml_target, steps_target, openrouter_api_key, openrouter_model, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            water_ml_target, steps_target, openrouter_api_key, openrouter_model,
+            onboarding_completed, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
         """,
         (
             user_id,

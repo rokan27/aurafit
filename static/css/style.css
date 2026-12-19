@@ -1561,3 +1561,166 @@ html[data-theme="dark"] .badge-pill.danger {
     font-size: 0.8rem;
   }
 }
+
+/* Introductory Onboarding Wizard & BMI Gauge */
+.onboarding-card {
+  max-width: 580px;
+  max-height: 92vh;
+  overflow-y: auto;
+}
+
+.ob-progress-track {
+  width: 100%;
+  height: 6px;
+  background: var(--surface-2);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.ob-progress-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+
+.ob-intro-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.5rem;
+}
+
+.ob-intro-pill {
+  padding: 0.65rem 0.75rem;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-size: 0.76rem;
+}
+
+.ob-intro-pill strong {
+  font-size: 0.82rem;
+  color: var(--ink);
+}
+
+.ob-intro-pill span {
+  color: var(--muted);
+  line-height: 1.3;
+}
+
+.ob-choice-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.55rem;
+}
+
+.ob-choice-card {
+  text-align: left;
+  padding: 0.75rem 0.85rem;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1.5px solid var(--border);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  color: var(--ink);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.ob-choice-card span {
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+
+.ob-choice-card.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.bmi-card {
+  padding: 0.85rem 0.95rem;
+  border-radius: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.bmi-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.bmi-score-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.15rem;
+}
+
+.bmi-score-row strong {
+  font-size: 1.45rem;
+}
+
+.bmi-scale-bar {
+  position: relative;
+  height: 10px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #38bdf8 0%, #22c55e 28%, #22c55e 54%, #f59e0b 72%, #ef4444 100%);
+}
+
+.bmi-marker {
+  position: absolute;
+  top: -3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 3px solid var(--ink);
+  transform: translateX(-50%);
+  transition: left 0.2s ease;
+}
+
+.bmi-scale-labels {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.7rem;
+  color: var(--muted);
+}
+
+.ob-summary-hero {
+  padding: 1rem;
+  border-radius: 14px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.ob-big-kcal {
+  font-size: 1.9rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.abi-chips-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+@media (max-width: 640px) {
+  .ob-intro-grid,
+  .ob-choice-grid {
+    grid-template-columns: 1fr;
+  }
+}

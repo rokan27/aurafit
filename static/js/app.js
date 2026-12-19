@@ -103,6 +103,15 @@
       state.deferredInstallPrompt = null;
       $("#install-pwa-btn").classList.add("hidden");
     });
+    $("#pwa-install-btn")?.addEventListener("click", async () => {
+      if (state.deferredInstallPrompt) {
+        state.deferredInstallPrompt.prompt();
+        await state.deferredInstallPrompt.userChoice;
+        state.deferredInstallPrompt = null;
+        return;
+      }
+      showToast("In Android Chrome: tap ⋮ menu → 'Install app / Add to Home screen', or grab an APK from GitHub Releases.");
+    });
   }
 
   // -------------------------
@@ -125,13 +134,13 @@
     try {
       const me = await api("/api/auth/me");
       state.user = me.user;
-      enterApp(me.device.platform);
+      enterApp(me.device.platform, me.onboarding_completed !== false);
     } catch {
       signOutLocal();
     }
   }
 
-  function enterApp(platform) {
+  function enterApp(platform, onboardingCompleted = true) {
     $("#auth-view").classList.add("hidden");
     $("#app-shell").classList.remove("hidden");
     $("#platform-badge").textContent = platform.toUpperCase();
@@ -145,6 +154,9 @@
     loadWorkouts();
     loadMeasurements();
     loadChallenges();
+    if (!onboardingCompleted) {
+      openOnboardingModal();
+    }
   }
 
   function bindAuth() {
@@ -176,7 +188,7 @@
         state.token = res.token;
         state.user = res.user;
         localStorage.setItem("aurafit_token", res.token);
-        enterApp(res.platform || platform);
+        enterApp(res.platform || platform, res.onboarding_completed !== false);
       } catch (err) {
         $("#auth-error").textContent = err.message;
         $("#auth-error").classList.remove("hidden");
@@ -384,6 +396,9 @@
     $("#p-carb-custom").value = profile.carbs_g;
     $("#p-fat-custom").value = profile.fat_g;
     $("#p-or-model").value = profile.openrouter_model || "meta-llama/llama-3.3-70b-instruct:free";
+    if ($("#profile-bmi-summary") && profile.bmi) {
+      $("#profile-bmi-summary").textContent = `BMI ${profile.bmi} (${profile.bmi_category}) · Healthy: ${profile.healthy_weight_min_kg}–${profile.healthy_weight_max_kg} kg`;
+    }
     renderFastingStatus(profile);
     $("#ai-key-status").textContent = profile.has_openrouter_key
       ? `OpenRouter (${profile.openrouter_key_preview})`
@@ -2394,6 +2409,8 @@
       loadDashboard();
     });
 
+    bindOnboardingEvents();
+
     // Background multi-device sync check every 12s & hydration reminder every 60m
     setInterval(async () => {
       if (!state.token || document.hidden) return;
@@ -2406,6 +2423,163 @@
       } catch {}
     }, 12000);
     setInterval(() => triggerCoachNotification(false), 3600000);
+  }
+
+  // -------------------------
+  // Onboarding Wizard & Live BMI
+  // -------------------------
+
+  let obStep = 1;
+  let obGoal = "lean_lose";
+
+  function computeBmiMetrics(heightCm, weightKg) {
+    const hM = Math.max(0.8, (Number(heightCm) || 170) / 100);
+    const wKg = Math.max(25, Number(weightKg) || 70);
+    const bmi = Math.round((wKg / (hM * hM)) * 10) / 10;
+    let category = "Normal";
+    if (bmi < 18.5) category = "Underweight";
+    else if (bmi < 25) category = "Normal";
+    else if (bmi < 30) category = "Overweight";
+    else category = "Obese";
+    return {
+      bmi,
+      category,
+      minKg: Math.round(18.5 * hM * hM * 10) / 10,
+      maxKg: Math.round(24.9 * hM * hM * 10) / 10,
+    };
+  }
+
+  function computeTdeePlanPreview(age, gender, heightCm, weightKg, activity, goal) {
+    const base = 10 * weightKg + 6.25 * heightCm - 5 * age;
+    const bmr = base + (gender === "male" ? 5 : gender === "female" ? -161 : -78);
+    const mult = { sedentary: 1.2, light: 1.375, moderate: 1.55, active: 1.725, athlete: 1.9 }[activity] || 1.55;
+    const offsets = { lose: -450, lean_lose: -250, maintain: 0, gain: 300 };
+    const dailyCalories = Math.max(1200, Math.round(bmr * mult + (offsets[goal] ?? 0)));
+    const pPerKg = ["lose", "lean_lose", "gain"].includes(goal) ? 1.9 : 1.6;
+    const proteinG = Math.max(60, Math.round(weightKg * pPerKg));
+    const fatG = Math.max(35, Math.round((dailyCalories * 0.27) / 9));
+    const carbsG = Math.round(Math.max(200, dailyCalories - (proteinG * 4 + fatG * 9)) / 4);
+    const waterMl = Math.round(weightKg * 35);
+    return { dailyCalories, proteinG, carbsG, fatG, waterMl };
+  }
+
+  function updateOnboardingLivePreview() {
+    const age = Number($("#ob-age")?.value || 21);
+    const gender = $("#ob-gender")?.value || "male";
+    const height = Number($("#ob-height")?.value || 172);
+    const weight = Number($("#ob-weight")?.value || 70);
+    const activity = $("#ob-activity")?.value || "moderate";
+
+    const bmiInfo = computeBmiMetrics(height, weight);
+    const pct = Math.max(4, Math.min(96, ((bmiInfo.bmi - 14) / 22) * 100));
+    if ($("#ob-bmi-value")) $("#ob-bmi-value").textContent = bmiInfo.bmi.toFixed(1);
+    if ($("#ob-bmi-category")) $("#ob-bmi-category").textContent = bmiInfo.category;
+    if ($("#ob-bmi-range")) $("#ob-bmi-range").innerHTML = `<strong>${bmiInfo.minKg} – ${bmiInfo.maxKg} kg</strong>`;
+    if ($("#ob-bmi-marker")) $("#ob-bmi-marker").style.left = `${pct}%`;
+
+    const plan = computeTdeePlanPreview(age, gender, height, weight, activity, obGoal);
+    const goalNames = { lose: "Fat Loss", lean_lose: "Lean Cut", maintain: "Maintain", gain: "Lean Muscle Gain" };
+    if ($("#ob-preview-kcal")) $("#ob-preview-kcal").textContent = `${plan.dailyCalories.toLocaleString()} kcal`;
+    if ($("#ob-preview-bmi-note")) {
+      $("#ob-preview-bmi-note").textContent = `BMI ${bmiInfo.bmi.toFixed(1)} (${bmiInfo.category}) · Goal: ${goalNames[obGoal] || obGoal}`;
+    }
+    if ($("#ob-preview-macros")) {
+      $("#ob-preview-macros").innerHTML = [
+        ["Protein", `${plan.proteinG}g`],
+        ["Carbs", `${plan.carbsG}g`],
+        ["Fat", `${plan.fatG}g`],
+        ["Water", `${(plan.waterMl / 1000).toFixed(1)} L`],
+      ]
+        .map(([k, v]) => `<div class="micro-chip"><span>${k}</span><strong>${v}</strong></div>`)
+        .join("");
+    }
+  }
+
+  function renderOnboardingStep() {
+    [1, 2, 3].forEach((s) => $(`#ob-step-${s}`)?.classList.toggle("hidden", s !== obStep));
+    const labels = [
+      "Step 1 of 3 · Welcome & Goal",
+      "Step 2 of 3 · Body Metrics & BMI",
+      "Step 3 of 3 · Your Daily Plan",
+    ];
+    if ($("#ob-step-pill")) $("#ob-step-pill").textContent = labels[obStep - 1];
+    if ($("#ob-progress-fill")) $("#ob-progress-fill").style.width = `${obStep === 1 ? 33 : obStep === 2 ? 66 : 100}%`;
+    $("#ob-back-btn")?.classList.toggle("hidden", obStep === 1);
+    $("#ob-next-btn")?.classList.toggle("hidden", obStep === 3);
+    $("#ob-finish-btn")?.classList.toggle("hidden", obStep !== 3);
+    if ($("#ob-next-btn")) {
+      $("#ob-next-btn").textContent = obStep === 1 ? "Next: Body & BMI" : "Next: Review Plan";
+    }
+    updateOnboardingLivePreview();
+  }
+
+  function openOnboardingModal(profile = null) {
+    const p = profile || state.dashboard?.profile;
+    if (p) {
+      obGoal = p.goal || "lean_lose";
+      if ($("#ob-activity")) $("#ob-activity").value = p.activity_level || "moderate";
+      if ($("#ob-age")) $("#ob-age").value = p.age || 21;
+      if ($("#ob-gender")) $("#ob-gender").value = p.gender || "male";
+      if ($("#ob-height")) $("#ob-height").value = p.height_cm || 172;
+      if ($("#ob-weight")) $("#ob-weight").value = p.weight_kg || 70;
+      if ($("#ob-target-weight")) $("#ob-target-weight").value = p.target_weight_kg || 68;
+      if ($("#ob-steps")) $("#ob-steps").value = p.steps_target || 9000;
+    }
+    $$("[data-ob-goal]").forEach((btn) => btn.classList.toggle("active", btn.dataset.obGoal === obGoal));
+    obStep = 1;
+    renderOnboardingStep();
+    $("#onboarding-modal")?.classList.remove("hidden");
+  }
+
+  async function submitOnboarding(skip = false) {
+    const payload = skip
+      ? { recalculate: false, onboarding_completed: true }
+      : {
+          goal: obGoal,
+          activity_level: $("#ob-activity").value,
+          age: Number($("#ob-age").value || 21),
+          gender: $("#ob-gender").value,
+          height_cm: Number($("#ob-height").value || 172),
+          weight_kg: Number($("#ob-weight").value || 70),
+          target_weight_kg: Number($("#ob-target-weight").value || 68),
+          steps_target: Number($("#ob-steps").value || 9000),
+          recalculate: true,
+          onboarding_completed: true,
+          log_initial_weight: true,
+        };
+    await api("/api/profile", { method: "PUT", body: JSON.stringify(payload) });
+    $("#onboarding-modal")?.classList.add("hidden");
+    showToast(skip ? "Welcome to AuraFit!" : "Personalized BMI & calorie plan saved!");
+    loadDashboard();
+  }
+
+  function bindOnboardingEvents() {
+    $$("[data-ob-goal]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        obGoal = btn.dataset.obGoal;
+        $$("[data-ob-goal]").forEach((b) => b.classList.toggle("active", b === btn));
+        updateOnboardingLivePreview();
+      });
+    });
+    ["#ob-activity", "#ob-age", "#ob-gender", "#ob-height", "#ob-weight", "#ob-target-weight"].forEach((sel) => {
+      $(sel)?.addEventListener("input", updateOnboardingLivePreview);
+      $(sel)?.addEventListener("change", updateOnboardingLivePreview);
+    });
+    $("#ob-next-btn")?.addEventListener("click", () => {
+      if (obStep < 3) {
+        obStep += 1;
+        renderOnboardingStep();
+      }
+    });
+    $("#ob-back-btn")?.addEventListener("click", () => {
+      if (obStep > 1) {
+        obStep -= 1;
+        renderOnboardingStep();
+      }
+    });
+    $("#ob-finish-btn")?.addEventListener("click", () => submitOnboarding(false));
+    $("#ob-skip-btn")?.addEventListener("click", () => submitOnboarding(true));
+    $("#rerun-onboarding-btn")?.addEventListener("click", () => openOnboardingModal(state.dashboard?.profile));
   }
 
   document.addEventListener("DOMContentLoaded", () => {

@@ -110,6 +110,13 @@ def sanitize_profile(row: dict[str, Any]) -> dict[str, Any]:
     result.pop("openrouter_api_key", None)
     result["has_openrouter_key"] = bool(key)
     result["openrouter_key_preview"] = masked
+    result["onboarding_completed"] = bool(result.get("onboarding_completed", 1))
+    result.update(
+        db.calculate_bmi(
+            float(result.get("height_cm") or 170.0),
+            float(result.get("weight_kg") or 70.0),
+        )
+    )
     return result
 
 
@@ -177,8 +184,8 @@ def register() -> Any:
             INSERT INTO profiles (
                 user_id, age, gender, height_cm, weight_kg, target_weight_kg,
                 activity_level, goal, daily_calories, protein_g, carbs_g, fat_g,
-                water_ml_target, steps_target, updated_at
-            ) VALUES (?, 22, 'male', 172, 70.0, 68.0, 'moderate', 'maintain', ?, ?, ?, ?, ?, 9000, ?)
+                water_ml_target, steps_target, onboarding_completed, updated_at
+            ) VALUES (?, 22, 'male', 172, 70.0, 68.0, 'moderate', 'maintain', ?, ?, ?, ?, ?, 9000, 0, ?)
             """,
             (
                 user_id,
@@ -208,6 +215,7 @@ def register() -> Any:
             "user": {"id": user_id, "email": email, "name": name},
             "platform": platform,
             "device_name": device_name,
+            "onboarding_completed": False,
         }
     ), 201
 
@@ -238,6 +246,10 @@ def login() -> Any:
             "INSERT INTO sessions (token, user_id, device_name, platform, last_seen, created_at) VALUES (?, ?, ?, ?, ?, ?)",
             (token, user["id"], device_name, platform, now_iso, now_iso),
         )
+        prof_row = conn.execute(
+            "SELECT onboarding_completed FROM profiles WHERE user_id = ?",
+            (user["id"],),
+        ).fetchone()
         conn.commit()
 
     return jsonify(
@@ -246,6 +258,7 @@ def login() -> Any:
             "user": {"id": user["id"], "email": user["email"], "name": user["name"]},
             "platform": platform,
             "device_name": device_name,
+            "onboarding_completed": bool(prof_row["onboarding_completed"]) if prof_row else True,
         }
     )
 
@@ -262,6 +275,11 @@ def logout() -> Any:
 @app.route("/api/auth/me", methods=["GET"])
 @require_auth
 def me() -> Any:
+    with db.get_conn() as conn:
+        prof_row = conn.execute(
+            "SELECT onboarding_completed FROM profiles WHERE user_id = ?",
+            (g.user["user_id"],),
+        ).fetchone()
     return jsonify(
         {
             "user": {
@@ -273,6 +291,7 @@ def me() -> Any:
                 "device_name": g.user["device_name"],
                 "platform": g.user["platform"],
             },
+            "onboarding_completed": bool(prof_row["onboarding_completed"]) if prof_row else True,
         }
     )
 
@@ -387,6 +406,11 @@ def profile_endpoint() -> Any:
                 (str(data["name"]).strip()[:60], user_id),
             )
 
+        onboarding_completed = (
+            1
+            if data.get("onboarding_completed", True)
+            else int(existing.get("onboarding_completed", 0))
+        )
         now_iso = db.utc_now_iso()
         conn.execute(
             """
@@ -394,7 +418,7 @@ def profile_endpoint() -> Any:
                 age = ?, gender = ?, height_cm = ?, weight_kg = ?, target_weight_kg = ?,
                 activity_level = ?, goal = ?, daily_calories = ?, protein_g = ?, carbs_g = ?,
                 fat_g = ?, water_ml_target = ?, steps_target = ?,
-                openrouter_api_key = ?, openrouter_model = ?, updated_at = ?
+                openrouter_api_key = ?, openrouter_model = ?, onboarding_completed = ?, updated_at = ?
             WHERE user_id = ?
             """,
             (
@@ -413,10 +437,23 @@ def profile_endpoint() -> Any:
                 steps_target,
                 api_key,
                 model,
+                onboarding_completed,
                 now_iso,
                 user_id,
             ),
         )
+        if data.get("log_initial_weight"):
+            today_iso = date.today().isoformat()
+            conn.execute(
+                """
+                INSERT INTO daily_metrics (user_id, log_date, water_ml, weight_kg, updated_at)
+                VALUES (?, ?, 0, ?, ?)
+                ON CONFLICT(user_id, log_date) DO UPDATE SET
+                    weight_kg = COALESCE(daily_metrics.weight_kg, excluded.weight_kg),
+                    updated_at = excluded.updated_at
+                """,
+                (user_id, today_iso, weight_kg, now_iso),
+            )
         conn.commit()
         updated = dict(
             conn.execute("SELECT * FROM profiles WHERE user_id = ?", (user_id,)).fetchone()

@@ -1,4 +1,4 @@
-const CACHE_NAME = "aurafit-shell-v8";
+const CACHE_NAME = "aurafit-shell-v9";
 
 self.addEventListener("install", () => {
   self.skipWaiting();
