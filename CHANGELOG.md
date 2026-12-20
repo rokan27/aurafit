@@ -1,0 +1,23 @@
+# AuraFit Changelog
+
+All notable changes across immutable versioned releases.
+
+## [4.0.0] - 2026-12-20 (Build 17)
+### Added
+- **Standalone Protected Admin Console (`/admin`):** Real-time application KPIs, 14-day DAU/Registration Chart.js analytics, User Directory & Detailed Inspector (sessions, login events, food/workout stats — zero password/hash exposure), Suspend/Reactivate, Admin-initiated Password Reset token workflow, Role Management (`super_admin`, `admin`, `support`, `user`), Release Manager, Announcements Composer, System Settings, and immutable Audit Log.
+- **Account Security & Privacy Hub:** TOTP Two-Factor Authentication (`setup`, `enable`, `disable`, login verification), Email Verification flow, Password Reset tokens with session revocation, Brute-force login lockout (5 failed attempts), GDPR Self-Service Account Deletion (`DELETE /api/auth/account`), safe PNG/JPEG/WebP avatar uploads, and `/privacy` page.
+- **Personalization & User Experience:** Welcome hero summary card with meal quick-add actions, dietary preference (`omnivore`, `vegetarian`, `vegan`, etc.) & declared allergy warnings across food searches, In-App Notification Center drawer (`#notif-bell-btn`) + Maintenance Banner, and mandatory/optional App Update modal (`#update-modal`).
+- **Android Play Store & Direct APK Flavor Split:** Separate `playStore` flavor (`AuraFit-PlayStore.aab`, targetSdk 35, R8/ProGuard enabled, `AppUpdateManager`, no `REQUEST_INSTALL_PACKAGES`) and `direct` flavor (SHA-256 + package cert verified self-updater, multi-ABI APKs).
+- **Security & Compliance Docs:** Added `SECURITY_AUDIT.md`, `PRIVACY_POLICY.md`, and `PLAY_STORE_CHECKLIST.md`.
+
+### Removed
+- Removed hardcoded demo account credentials and `seed_demo_account` logic completely.
+
+## [3.0.0] - 2026-12-19 (Build 16)
+- Complete UI/UX redesign (Linear/Apple Health layout, fixed sidebar stretch, Settings page with persistent toggles & metric/imperial support).
+- Global + Regional Indian food search engine (fuzzy matching, Hindi/regional transliteration, USDA + Open Food Facts verification badges).
+- Rebuilt real Ingredient Recipe Builder with unit conversion (grams, ml, pieces, cups, katori, glass) and dynamic serving math.
+- Removed OpenRouter integration completely.
+
+## [2.0.0] - 2026-12-18
+- Initial multi-ABI Android APK build pipeline, onboarding BMI wizard, barcode scanner, and wearable sync.

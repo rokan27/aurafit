@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Direct APK flavor permits user-initiated local Wi-Fi PC sync server connections over HTTP LAN -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

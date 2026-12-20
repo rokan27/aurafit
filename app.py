@@ -56,9 +56,42 @@ _AUTH_RATE_BUCKETS: dict[str, deque[float]] = defaultdict(deque)
 AUTH_RATE_WINDOW_SEC = 300
 AUTH_RATE_MAX_ATTEMPTS = 20
 SESSION_TTL_DAYS = 30
-APP_VERSION = "3.0.0"
-APP_BUILD = 16
+APP_VERSION = "4.0.0"
+APP_BUILD = 17
 GITHUB_RELEASE_API = "https://api.github.com/repos/rokan27/aurafit/releases/latest"
+
+ROLE_HIERARCHY = {
+    "user": 0,
+    "support": 1,
+    "admin": 2,
+    "super_admin": 3,
+}
+
+
+def get_client_ip() -> str:
+    return (request.headers.get("X-Forwarded-For") or request.remote_addr or "unknown").split(",")[0].strip()
+
+
+def validate_safe_image_data_url(raw: Any, max_len: int = 420_000) -> str:
+    """Allow only bounded PNG/JPEG/WebP data URLs to prevent SVG/script XSS payloads."""
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    if len(s) > max_len:
+        return ""
+    if re.match(r"^data:image/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$", s, re.IGNORECASE):
+        return s
+    return ""
+
+
+def get_app_setting(conn: Any, key: str, default: Any = None) -> Any:
+    row = conn.execute("SELECT value_json FROM app_settings WHERE key = ?", (key,)).fetchone()
+    if not row:
+        return default
+    try:
+        return json.loads(row["value_json"])
+    except ValueError:
+        return default
 
 DEFAULT_PREFERENCES: dict[str, Any] = {
     "theme_mode": "system",
@@ -147,12 +180,22 @@ def safe_csv_cell(val: Any) -> Any:
 
 @app.after_request
 def add_security_headers(resp: Response) -> Response:
-    """Apply baseline security headers to HTML and API responses."""
+    """Apply hardened HTTP security headers across HTML and API responses."""
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
-    resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
     resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    resp.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
     resp.headers.setdefault("Permissions-Policy", "camera=(self), bluetooth=(self), geolocation=()")
-    if request.path.startswith("/api/"):
+    resp.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com; "
+        "object-src 'none'; frame-ancestors 'none'; "
+        "img-src 'self' data: blob:; "
+        "script-src 'self' 'unsafe-inline'; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+        "connect-src 'self' https://api.nal.usda.gov https://world.openfoodfacts.org https://in.openfoodfacts.org https://api.github.com;",
+    )
+    if request.path.startswith("/api/") or request.path.startswith("/admin"):
         resp.headers["Cache-Control"] = "no-store, private"
     return resp
 
@@ -179,7 +222,7 @@ def get_bearer_token() -> str | None:
 
 
 def require_auth(fn: Callable[..., Any]) -> Callable[..., Any]:
-    """Protect API routes, enforce 30-day session TTL, and record device heartbeat."""
+    """Protect API routes, enforce active status, MFA session check, 30-day session TTL & heartbeat."""
 
     @wraps(fn)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
@@ -189,8 +232,9 @@ def require_auth(fn: Callable[..., Any]) -> Callable[..., Any]:
         with db.get_conn() as conn:
             row = conn.execute(
                 """
-                SELECT s.token, s.user_id, s.device_name, s.platform, s.created_at,
-                       u.email, u.name, u.is_admin, u.is_guest
+                SELECT s.token, s.user_id, s.device_name, s.platform, s.mfa_verified, s.created_at,
+                       u.email, u.name, u.is_admin, u.role, u.is_guest,
+                       u.account_status, u.email_verified, u.mfa_enabled
                 FROM sessions s
                 JOIN users u ON u.id = s.user_id
                 WHERE s.token = ?
@@ -199,6 +243,12 @@ def require_auth(fn: Callable[..., Any]) -> Callable[..., Any]:
             ).fetchone()
             if not row:
                 return jsonify({"error": "Invalid or expired session"}), 401
+            if row["account_status"] == "suspended":
+                return jsonify({"error": "Account suspended by administrator"}), 403
+            if row["account_status"] not in ("active",):
+                return jsonify({"error": "Account inactive"}), 403
+            if row["mfa_enabled"] and not row["mfa_verified"]:
+                return jsonify({"error": "Multi-factor verification required", "mfa_required": True}), 403
             try:
                 created_dt = datetime.fromisoformat(row["created_at"])
                 if created_dt.tzinfo is None:
@@ -210,28 +260,47 @@ def require_auth(fn: Callable[..., Any]) -> Callable[..., Any]:
                     return jsonify({"error": "Session expired; please sign in again"}), 401
             except ValueError:
                 pass
+            now_iso = db.utc_now_iso()
             conn.execute(
                 "UPDATE sessions SET last_seen = ? WHERE token = ?",
-                (db.utc_now_iso(), token),
+                (now_iso, token),
+            )
+            conn.execute(
+                "UPDATE users SET last_active_at = ? WHERE id = ?",
+                (now_iso, row["user_id"]),
             )
             conn.commit()
-        g.user = dict(row)
+        user_dict = dict(row)
+        if user_dict.get("is_admin") and user_dict.get("role", "user") == "user":
+            user_dict["role"] = "super_admin"
+        g.user = user_dict
         return fn(*args, **kwargs)
 
     return wrapper
+
+
+def require_roles(*allowed_roles: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """Server-side Role-Based Access Control enforcement decorator."""
+
+    def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
+        @wraps(fn)
+        @require_auth
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            if g.user.get("is_guest"):
+                return jsonify({"error": "Admin/support roles are not available to guest sessions"}), 403
+            role = g.user.get("role") or ("super_admin" if g.user.get("is_admin") else "user")
+            if role not in allowed_roles:
+                return jsonify({"error": f"Insufficient permissions ({role})"}), 403
+            return fn(*args, **kwargs)
+
+        return wrapper
+
+    return decorator
 
 
 def require_admin(fn: Callable[..., Any]) -> Callable[..., Any]:
-    """Protect admin-only routes using the authenticated user's admin flag."""
-
-    @wraps(fn)
-    @require_auth
-    def wrapper(*args: Any, **kwargs: Any) -> Any:
-        if not g.user.get("is_admin") or g.user.get("is_guest"):
-            return jsonify({"error": "Admin privileges required"}), 403
-        return fn(*args, **kwargs)
-
-    return wrapper
+    """Protect standard admin endpoints (admin + super_admin)."""
+    return require_roles("admin", "super_admin")(fn)
 
 
 def detect_platform(user_agent: str, explicit_platform: str | None) -> str:
@@ -247,18 +316,24 @@ def detect_platform(user_agent: str, explicit_platform: str | None) -> str:
 
 
 def sanitize_profile(row: dict[str, Any]) -> dict[str, Any]:
-    """Return clean profile dictionary with normalized BMI and user preferences."""
+    """Return clean profile dictionary with normalized BMI, dietary personalization & preferences."""
     allowed_fields = (
         "user_id", "age", "gender", "height_cm", "weight_kg", "target_weight_kg",
         "activity_level", "goal", "daily_calories", "protein_g", "carbs_g", "fat_g",
         "water_ml_target", "steps_target", "fasting_start_iso", "fasting_goal_hours",
-        "onboarding_completed", "updated_at",
+        "onboarding_completed", "avatar_data", "dietary_preference", "allergies",
+        "consent_analytics", "consent_notifications", "updated_at",
     )
     result = {k: row.get(k) for k in allowed_fields if k in row}
     prefs = normalize_preferences(row.get("preferences_json", "{}"))
     result["preferences"] = prefs
     result["units"] = prefs["unit_system"]
     result["onboarding_completed"] = bool(result.get("onboarding_completed", 1))
+    result["consent_analytics"] = bool(result.get("consent_analytics", 1))
+    result["consent_notifications"] = bool(result.get("consent_notifications", 1))
+    result["dietary_preference"] = result.get("dietary_preference") or "omnivore"
+    result["allergies"] = result.get("allergies") or ""
+    result["avatar_data"] = result.get("avatar_data") or ""
     result.update(
         db.calculate_bmi(
             float(result.get("height_cm") or 170.0),
@@ -277,6 +352,18 @@ def sanitize_profile(row: dict[str, Any]) -> dict[str, Any]:
 def index() -> Any:
     """Serve main AuraFit single-page app."""
     return render_template("index.html")
+
+
+@app.route("/admin")
+def admin_console_page() -> Any:
+    """Serve dedicated Admin Console UI (all data requires RBAC server authorization)."""
+    return render_template("admin.html")
+
+
+@app.route("/privacy")
+def privacy_policy_page() -> Any:
+    """Serve public Privacy Policy & Google Play Data Safety disclosure page."""
+    return render_template("privacy.html")
 
 
 @app.route("/sw.js")
@@ -326,13 +413,19 @@ def register() -> Any:
 
         admin_email = os.environ.get("AURAFIT_ADMIN_EMAIL", "").strip().lower()
         has_admin = conn.execute(
-            "SELECT COUNT(*) AS c FROM users WHERE is_admin = 1 AND is_guest = 0"
+            "SELECT COUNT(*) AS c FROM users WHERE (is_admin = 1 OR role = 'super_admin') AND is_guest = 0"
         ).fetchone()["c"] > 0
-        is_admin = 1 if (email == admin_email or not has_admin) else 0
+        is_admin = 1 if ((admin_email and email == admin_email) or (not admin_email and not has_admin)) else 0
+        user_role = "super_admin" if is_admin else "user"
 
         cur = conn.execute(
-            "INSERT INTO users (email, name, password_hash, salt, is_admin, is_guest, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
-            (email, name, pw_hash, salt, is_admin, now_iso),
+            """
+            INSERT INTO users (
+                email, name, password_hash, salt, is_admin, role, is_guest,
+                account_status, email_verified, last_login_at, last_active_at, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 0, 'active', 0, ?, ?, ?)
+            """,
+            (email, name, pw_hash, salt, is_admin, user_role, now_iso, now_iso, now_iso),
         )
         user_id = cur.lastrowid
         conn.execute(
@@ -360,8 +453,12 @@ def register() -> Any:
         )
         device_name = (data.get("device_name") or f"AuraFit {platform.title()}").strip()[:60]
         conn.execute(
-            "INSERT INTO sessions (token, user_id, device_name, platform, last_seen, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO sessions (token, user_id, device_name, platform, mfa_verified, last_seen, created_at) VALUES (?, ?, ?, ?, 1, ?, ?)",
             (token, user_id, device_name, platform, now_iso, now_iso),
+        )
+        db.record_login_event(
+            conn, user_id, email, "register", get_client_ip(),
+            request.headers.get("User-Agent", ""), platform, f"Registered ({user_role})"
         )
         conn.commit()
 
@@ -373,7 +470,10 @@ def register() -> Any:
                 "email": email,
                 "name": name,
                 "is_admin": bool(is_admin),
+                "role": user_role,
                 "is_guest": False,
+                "email_verified": False,
+                "mfa_enabled": False,
             },
             "platform": platform,
             "device_name": device_name,
@@ -396,9 +496,11 @@ def guest_signin() -> Any:
     targets = db.calculate_targets(22, "male", 172, 70.0, "moderate", "maintain")
 
     with db.get_conn() as conn:
+        if get_app_setting(conn, "allow_guest_mode", True) is False:
+            return jsonify({"error": "Guest mode is currently disabled by administrator"}), 403
         cur = conn.execute(
-            "INSERT INTO users (email, name, password_hash, salt, is_admin, is_guest, created_at) VALUES (?, ?, ?, ?, 0, 1, ?)",
-            (guest_email, guest_name, pw_hash, salt, now_iso),
+            "INSERT INTO users (email, name, password_hash, salt, is_admin, role, is_guest, account_status, last_login_at, last_active_at, created_at) VALUES (?, ?, ?, ?, 0, 'user', 1, 'active', ?, ?, ?)",
+            (guest_email, guest_name, pw_hash, salt, now_iso, now_iso, now_iso),
         )
         user_id = cur.lastrowid
         conn.execute(
@@ -425,7 +527,7 @@ def guest_signin() -> Any:
         )
         device_name = (data.get("device_name") or f"Guest {platform.title()}").strip()[:60]
         conn.execute(
-            "INSERT INTO sessions (token, user_id, device_name, platform, last_seen, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO sessions (token, user_id, device_name, platform, mfa_verified, last_seen, created_at) VALUES (?, ?, ?, ?, 1, ?, ?)",
             (token, user_id, device_name, platform, now_iso, now_iso),
         )
         conn.commit()
@@ -438,7 +540,10 @@ def guest_signin() -> Any:
                 "email": guest_email,
                 "name": guest_name,
                 "is_admin": False,
+                "role": "user",
                 "is_guest": True,
+                "email_verified": False,
+                "mfa_enabled": False,
             },
             "platform": platform,
             "device_name": device_name,
@@ -474,14 +579,15 @@ def upgrade_guest() -> Any:
             "SELECT COUNT(*) AS c FROM users WHERE is_admin = 1 AND is_guest = 0"
         ).fetchone()["c"] > 0
         admin_email = os.environ.get("AURAFIT_ADMIN_EMAIL", "").strip().lower()
-        is_admin = 1 if (email == admin_email or not has_admin) else 0
+        is_admin = 1 if ((admin_email and email == admin_email) or (not admin_email and not has_admin)) else 0
+        user_role = "super_admin" if is_admin else "user"
         conn.execute(
             """
             UPDATE users SET email = ?, name = ?, password_hash = ?, salt = ?,
-                             is_guest = 0, is_admin = ?
+                             is_guest = 0, is_admin = ?, role = ?
             WHERE id = ?
             """,
-            (email, name, pw_hash, salt, is_admin, g.user["user_id"]),
+            (email, name, pw_hash, salt, is_admin, user_role, g.user["user_id"]),
         )
         conn.commit()
     return jsonify(
@@ -491,7 +597,10 @@ def upgrade_guest() -> Any:
                 "email": email,
                 "name": name,
                 "is_admin": bool(is_admin),
+                "role": user_role,
                 "is_guest": False,
+                "email_verified": False,
+                "mfa_enabled": False,
             }
         }
     )
@@ -500,39 +609,102 @@ def upgrade_guest() -> Any:
 @app.route("/api/auth/login", methods=["POST"])
 def login() -> Any:
     if not check_auth_rate_limit("login"):
-        return jsonify({"error": "Too many sign-in attempts. Please wait a few minutes."}), 429
+        return jsonify({"error": "Too many sign-in attempts from this network. Please wait a few minutes."}), 429
     data = request.get_json(silent=True) or {}
     email = (data.get("email") or "").strip().lower()
     password = data.get("password") or ""
+    totp_code = str(data.get("totp_code") or "").strip()
     if not email or not password:
         return jsonify({"error": "Email and password are required"}), 400
 
+    ip = get_client_ip()
+    ua = request.headers.get("User-Agent", "")
+    platform = detect_platform(ua, data.get("platform"))
+    now_iso = db.utc_now_iso()
+
     with db.get_conn() as conn:
         user = conn.execute(
-            "SELECT id, email, name, password_hash, salt, is_admin, is_guest FROM users WHERE email = ?",
+            """
+            SELECT id, email, name, password_hash, salt, is_admin, role, is_guest,
+                   account_status, email_verified, mfa_enabled, mfa_secret,
+                   failed_login_attempts, locked_until, suspended_reason
+            FROM users WHERE email = ?
+            """,
             (email,),
         ).fetchone()
-        if not user or user["is_guest"] or not db.verify_password(
-            password, user["password_hash"], user["salt"]
-        ):
+        if not user or user["is_guest"] or user["account_status"] == "system_peer":
+            db.record_login_event(conn, None, email, "login_failed", ip, ua, platform, "Unknown email")
+            conn.commit()
             return jsonify({"error": "Invalid email or password"}), 401
 
-        now_iso = db.utc_now_iso()
+        if user["account_status"] == "suspended":
+            reason = user["suspended_reason"] or "Account suspended by administrator"
+            db.record_login_event(conn, user["id"], email, "login_failed", ip, ua, platform, "Suspended")
+            conn.commit()
+            return jsonify({"error": reason}), 403
+
+        if user["locked_until"]:
+            try:
+                lock_dt = datetime.fromisoformat(user["locked_until"])
+                if lock_dt.tzinfo is None:
+                    lock_dt = lock_dt.replace(tzinfo=timezone.utc)
+                if datetime.now(timezone.utc) < lock_dt:
+                    mins = max(1, int((lock_dt - datetime.now(timezone.utc)).total_seconds() // 60) + 1)
+                    return jsonify({"error": f"Account temporarily locked due to failed logins. Try again in {mins} min."}), 429
+            except ValueError:
+                pass
+
+        if not db.verify_password(password, user["password_hash"], user["salt"]):
+            max_attempts = int(get_app_setting(conn, "max_failed_logins", 5) or 5)
+            lock_mins = int(get_app_setting(conn, "lockout_minutes", 10) or 10)
+            fails = int(user["failed_login_attempts"] or 0) + 1
+            locked_until = ""
+            if fails >= max_attempts:
+                locked_until = (datetime.now(timezone.utc) + timedelta(minutes=lock_mins)).replace(microsecond=0).isoformat()
+            conn.execute(
+                "UPDATE users SET failed_login_attempts = ?, locked_until = ? WHERE id = ?",
+                (fails, locked_until, user["id"]),
+            )
+            db.record_login_event(conn, user["id"], email, "login_failed", ip, ua, platform, f"Wrong password ({fails}/{max_attempts})")
+            conn.commit()
+            return jsonify({"error": "Invalid email or password"}), 401
+
+        # Password verified -> reset failure counter
+        mfa_ok = True
+        if user["mfa_enabled"]:
+            if not totp_code:
+                mfa_tok = secrets.token_urlsafe(32)
+                device_name = (data.get("device_name") or f"AuraFit {platform.title()}").strip()[:60]
+                conn.execute(
+                    "INSERT INTO sessions (token, user_id, device_name, platform, mfa_verified, last_seen, created_at) VALUES (?, ?, ?, ?, 0, ?, ?)",
+                    (mfa_tok, user["id"], device_name, platform, now_iso, now_iso),
+                )
+                conn.commit()
+                return jsonify({"mfa_required": True, "mfa_session_token": mfa_tok, "message": "Enter your 6-digit authenticator code"}), 200
+            mfa_ok = db.verify_totp_code(user["mfa_secret"], totp_code)
+            if not mfa_ok:
+                db.record_login_event(conn, user["id"], email, "login_failed", ip, ua, platform, "Invalid MFA code")
+                conn.commit()
+                return jsonify({"error": "Invalid authenticator MFA code"}), 401
+
         token = secrets.token_urlsafe(32)
-        platform = detect_platform(
-            request.headers.get("User-Agent", ""), data.get("platform")
-        )
         device_name = (data.get("device_name") or f"AuraFit {platform.title()}").strip()[:60]
         conn.execute(
-            "INSERT INTO sessions (token, user_id, device_name, platform, last_seen, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO sessions (token, user_id, device_name, platform, mfa_verified, last_seen, created_at) VALUES (?, ?, ?, ?, 1, ?, ?)",
             (token, user["id"], device_name, platform, now_iso, now_iso),
         )
+        conn.execute(
+            "UPDATE users SET failed_login_attempts = 0, locked_until = '', last_login_at = ?, last_active_at = ? WHERE id = ?",
+            (now_iso, now_iso, user["id"]),
+        )
+        db.record_login_event(conn, user["id"], email, "login_success", ip, ua, platform, "Authenticated")
         prof_row = conn.execute(
             "SELECT onboarding_completed FROM profiles WHERE user_id = ?",
             (user["id"],),
         ).fetchone()
         conn.commit()
 
+    role_val = user["role"] or ("super_admin" if user["is_admin"] else "user")
     return jsonify(
         {
             "token": token,
@@ -540,14 +712,218 @@ def login() -> Any:
                 "id": user["id"],
                 "email": user["email"],
                 "name": user["name"],
-                "is_admin": bool(user["is_admin"]),
+                "is_admin": role_val in ("admin", "super_admin", "support"),
+                "role": role_val,
                 "is_guest": False,
+                "email_verified": bool(user["email_verified"]),
+                "mfa_enabled": bool(user["mfa_enabled"]),
             },
             "platform": platform,
             "device_name": device_name,
             "onboarding_completed": bool(prof_row["onboarding_completed"]) if prof_row else True,
         }
     )
+
+
+@app.route("/api/auth/mfa/verify-login", methods=["POST"])
+def verify_mfa_login() -> Any:
+    """Complete sign-in for MFA-enabled accounts using a 6-digit TOTP code."""
+    if not check_auth_rate_limit("mfa_verify"):
+        return jsonify({"error": "Too many MFA attempts. Wait a few minutes."}), 429
+    data = request.get_json(silent=True) or {}
+    mfa_token = str(data.get("mfa_session_token") or "").strip()
+    code = str(data.get("totp_code") or data.get("code") or "").strip()
+    if not mfa_token or not code:
+        return jsonify({"error": "MFA token and 6-digit code required"}), 400
+    now_iso = db.utc_now_iso()
+    ip = get_client_ip()
+    ua = request.headers.get("User-Agent", "")
+    with db.get_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT s.token, s.user_id, s.platform, s.device_name, u.email, u.name, u.role, u.is_admin, u.email_verified, u.mfa_secret
+            FROM sessions s JOIN users u ON u.id = s.user_id
+            WHERE s.token = ? AND s.mfa_verified = 0
+            """,
+            (mfa_token,),
+        ).fetchone()
+        if not row or not db.verify_totp_code(row["mfa_secret"], code):
+            if row:
+                db.record_login_event(conn, row["user_id"], row["email"], "login_failed", ip, ua, row["platform"], "MFA code failed")
+                conn.commit()
+            return jsonify({"error": "Invalid verification code"}), 401
+        conn.execute("UPDATE sessions SET mfa_verified = 1, last_seen = ? WHERE token = ?", (now_iso, mfa_token))
+        conn.execute("UPDATE users SET failed_login_attempts = 0, locked_until = '', last_login_at = ?, last_active_at = ? WHERE id = ?", (now_iso, now_iso, row["user_id"]))
+        db.record_login_event(conn, row["user_id"], row["email"], "mfa_verified", ip, ua, row["platform"], "MFA completed")
+        prof_row = conn.execute("SELECT onboarding_completed FROM profiles WHERE user_id = ?", (row["user_id"],)).fetchone()
+        conn.commit()
+    role_val = row["role"] or ("super_admin" if row["is_admin"] else "user")
+    return jsonify({
+        "token": mfa_token,
+        "user": {
+            "id": row["user_id"], "email": row["email"], "name": row["name"],
+            "is_admin": role_val in ("admin", "super_admin", "support"),
+            "role": role_val, "is_guest": False,
+            "email_verified": bool(row["email_verified"]), "mfa_enabled": True,
+        },
+        "onboarding_completed": bool(prof_row["onboarding_completed"]) if prof_row else True,
+    })
+
+
+@app.route("/api/auth/mfa/setup", methods=["POST"])
+@require_auth
+def setup_mfa() -> Any:
+    """Generate a TOTP secret for enabling 2FA on the authenticated account."""
+    if g.user.get("is_guest"):
+        return jsonify({"error": "Create a permanent account before enabling MFA"}), 400
+    secret = db.generate_totp_secret()
+    with db.get_conn() as conn:
+        conn.execute("UPDATE users SET mfa_secret = ?, mfa_enabled = 0 WHERE id = ?", (secret, g.user["user_id"]))
+        conn.commit()
+    issuer = "AuraFit"
+    otpauth_uri = f"otpauth://totp/{issuer}:{g.user['email']}?secret={secret}&issuer={issuer}&digits=6&period=30"
+    return jsonify({"secret": secret, "otpauth_uri": otpauth_uri})
+
+
+@app.route("/api/auth/mfa/enable", methods=["POST"])
+@require_auth
+def enable_mfa() -> Any:
+    """Verify the first TOTP code and activate MFA permanently."""
+    code = str((request.get_json(silent=True) or {}).get("code") or "").strip()
+    with db.get_conn() as conn:
+        u = conn.execute("SELECT mfa_secret FROM users WHERE id = ?", (g.user["user_id"],)).fetchone()
+        if not u or not u["mfa_secret"]:
+            return jsonify({"error": "Run MFA setup first"}), 400
+        if not db.verify_totp_code(u["mfa_secret"], code):
+            return jsonify({"error": "Invalid 6-digit authenticator code"}), 400
+        conn.execute("UPDATE users SET mfa_enabled = 1 WHERE id = ?", (g.user["user_id"],))
+        conn.commit()
+    return jsonify({"mfa_enabled": True})
+
+
+@app.route("/api/auth/mfa/disable", methods=["POST"])
+@require_auth
+def disable_mfa() -> Any:
+    password = (request.get_json(silent=True) or {}).get("password") or ""
+    with db.get_conn() as conn:
+        u = conn.execute("SELECT password_hash, salt FROM users WHERE id = ?", (g.user["user_id"],)).fetchone()
+        if not u or not db.verify_password(password, u["password_hash"], u["salt"]):
+            return jsonify({"error": "Password confirmation failed"}), 401
+        conn.execute("UPDATE users SET mfa_enabled = 0, mfa_secret = '' WHERE id = ?", (g.user["user_id"],))
+        conn.commit()
+    return jsonify({"mfa_enabled": False})
+
+
+@app.route("/api/auth/verify-email/request", methods=["POST"])
+@require_auth
+def request_email_verification() -> Any:
+    if g.user.get("is_guest"):
+        return jsonify({"error": "Upgrade guest account first"}), 400
+    raw_token = secrets.token_urlsafe(24)
+    tok_hash = db.hash_token(raw_token)
+    expires = (datetime.now(timezone.utc) + timedelta(hours=24)).replace(microsecond=0).isoformat()
+    with db.get_conn() as conn:
+        conn.execute(
+            "INSERT INTO email_verification_tokens (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
+            (tok_hash, g.user["user_id"], expires, db.utc_now_iso()),
+        )
+        conn.commit()
+    return jsonify({
+        "ok": True,
+        "verification_token": raw_token,
+        "message": "Verification token generated cleanly. Confirm below to mark email verified.",
+    })
+
+
+@app.route("/api/auth/verify-email/confirm", methods=["POST"])
+@require_auth
+def confirm_email_verification() -> Any:
+    raw_token = str((request.get_json(silent=True) or {}).get("token") or "").strip()
+    if not raw_token:
+        return jsonify({"error": "Verification token required"}), 400
+    tok_hash = db.hash_token(raw_token)
+    now_iso = db.utc_now_iso()
+    with db.get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM email_verification_tokens WHERE token_hash = ? AND user_id = ?",
+            (tok_hash, g.user["user_id"]),
+        ).fetchone()
+        if not row or row["used_at"]:
+            return jsonify({"error": "Invalid or already used verification token"}), 400
+        if row["expires_at"] < now_iso:
+            return jsonify({"error": "Verification token expired"}), 400
+        conn.execute("UPDATE email_verification_tokens SET used_at = ? WHERE token_hash = ?", (now_iso, tok_hash))
+        conn.execute("UPDATE users SET email_verified = 1 WHERE id = ?", (g.user["user_id"],))
+        conn.commit()
+    return jsonify({"email_verified": True})
+
+
+@app.route("/api/auth/request-reset", methods=["POST"])
+def request_password_reset() -> Any:
+    if not check_auth_rate_limit("pwd_reset"):
+        return jsonify({"error": "Too many reset requests. Please wait."}), 429
+    email = ((request.get_json(silent=True) or {}).get("email") or "").strip().lower()
+    if not email:
+        return jsonify({"error": "Email address required"}), 400
+    with db.get_conn() as conn:
+        u = conn.execute("SELECT id, email, is_guest, account_status FROM users WHERE email = ?", (email,)).fetchone()
+        if u and not u["is_guest"] and u["account_status"] == "active":
+            raw_tok = secrets.token_urlsafe(24)
+            tok_hash = db.hash_token(raw_tok)
+            exp = (datetime.now(timezone.utc) + timedelta(minutes=30)).replace(microsecond=0).isoformat()
+            conn.execute(
+                "INSERT INTO password_reset_tokens (token_hash, user_id, email, initiated_by_admin, expires_at, created_at) VALUES (?, ?, ?, 0, ?, ?)",
+                (tok_hash, u["id"], email, exp, db.utc_now_iso()),
+            )
+            conn.commit()
+            return jsonify({"ok": True, "reset_token": raw_tok, "message": "Password reset token issued (30-minute expiry)."})
+    return jsonify({"ok": True, "message": "If an active account exists for that email, reset instructions were generated."})
+
+
+@app.route("/api/auth/confirm-reset", methods=["POST"])
+def confirm_password_reset() -> Any:
+    if not check_auth_rate_limit("pwd_confirm"):
+        return jsonify({"error": "Too many attempts"}), 429
+    data = request.get_json(silent=True) or {}
+    raw_tok = str(data.get("token") or "").strip()
+    new_pw = str(data.get("new_password") or "")
+    if not raw_tok or len(new_pw) < 6:
+        return jsonify({"error": "Valid reset token and new password (min 6 chars) are required"}), 400
+    tok_hash = db.hash_token(raw_tok)
+    now_iso = db.utc_now_iso()
+    with db.get_conn() as conn:
+        row = conn.execute("SELECT * FROM password_reset_tokens WHERE token_hash = ?", (tok_hash,)).fetchone()
+        if not row or row["used_at"] or row["expires_at"] < now_iso:
+            return jsonify({"error": "Invalid or expired reset token"}), 400
+        pw_hash, salt = db.hash_password(new_pw)
+        conn.execute(
+            "UPDATE users SET password_hash = ?, salt = ?, failed_login_attempts = 0, locked_until = '' WHERE id = ?",
+            (pw_hash, salt, row["user_id"]),
+        )
+        conn.execute("UPDATE password_reset_tokens SET used_at = ? WHERE token_hash = ?", (now_iso, tok_hash))
+        conn.execute("DELETE FROM sessions WHERE user_id = ?", (row["user_id"],))
+        db.record_login_event(conn, row["user_id"], row["email"], "password_reset", get_client_ip(), request.headers.get("User-Agent", ""), "web", "Password reset completed")
+        conn.commit()
+    return jsonify({"ok": True, "message": "Password updated cleanly across all sessions."})
+
+
+@app.route("/api/auth/account", methods=["DELETE"])
+@require_auth
+def delete_own_account() -> Any:
+    """Self-service GDPR/Play Store data & account deletion."""
+    data = request.get_json(silent=True) or {}
+    confirm_text = str(data.get("confirm") or "").strip()
+    password = str(data.get("password") or "")
+    if confirm_text != "DELETE":
+        return jsonify({"error": 'Type "DELETE" to confirm account deletion'}), 400
+    with db.get_conn() as conn:
+        u = conn.execute("SELECT password_hash, salt, is_guest FROM users WHERE id = ?", (g.user["user_id"],)).fetchone()
+        if u and not u["is_guest"]:
+            if not password or not db.verify_password(password, u["password_hash"], u["salt"]):
+                return jsonify({"error": "Incorrect password confirmation"}), 401
+        conn.execute("DELETE FROM users WHERE id = ?", (g.user["user_id"],))
+        conn.commit()
+    return jsonify({"ok": True, "deleted": True})
 
 
 @app.route("/api/auth/logout", methods=["POST"])
@@ -574,22 +950,29 @@ def logout_all() -> Any:
 def me() -> Any:
     with db.get_conn() as conn:
         prof_row = conn.execute(
-            "SELECT onboarding_completed FROM profiles WHERE user_id = ?",
+            "SELECT * FROM profiles WHERE user_id = ?",
             (g.user["user_id"],),
         ).fetchone()
+        maint = str(get_app_setting(conn, "maintenance_banner", "") or "")
+    role_val = g.user.get("role") or ("super_admin" if g.user.get("is_admin") else "user")
     return jsonify(
         {
             "user": {
                 "id": g.user["user_id"],
                 "email": g.user["email"],
                 "name": g.user["name"],
-                "is_admin": bool(g.user.get("is_admin")),
+                "is_admin": role_val in ("admin", "super_admin", "support"),
+                "role": role_val,
                 "is_guest": bool(g.user.get("is_guest")),
+                "email_verified": bool(g.user.get("email_verified")),
+                "mfa_enabled": bool(g.user.get("mfa_enabled")),
             },
+            "profile": sanitize_profile(dict(prof_row)) if prof_row else None,
             "device": {
                 "device_name": g.user["device_name"],
                 "platform": g.user["platform"],
             },
+            "maintenance_banner": maint,
             "onboarding_completed": bool(prof_row["onboarding_completed"]) if prof_row else True,
         }
     )
@@ -709,6 +1092,22 @@ def profile_endpoint() -> Any:
         fasting_goal_hours = int(
             round(clamp_float(data.get("fasting_goal_hours", existing.get("fasting_goal_hours", 16)), 10, 22, 16))
         )
+        dietary_pref = str(data.get("dietary_preference") or existing.get("dietary_preference") or "omnivore").strip().lower()
+        if dietary_pref not in ("omnivore", "vegetarian", "vegan", "eggetarian", "pescatarian"):
+            dietary_pref = existing.get("dietary_preference") or "omnivore"
+        allergies = str(data.get("allergies") if "allergies" in data else (existing.get("allergies") or "")).strip()[:200]
+        raw_avatar = data.get("avatar_data")
+        if "avatar_data" in data:
+            if str(raw_avatar or "").strip():
+                avatar_data = validate_safe_image_data_url(raw_avatar)
+                if not avatar_data:
+                    return jsonify({"error": "Only PNG, JPEG, or WebP images under 400KB are allowed"}), 400
+            else:
+                avatar_data = ""
+        else:
+            avatar_data = str(existing.get("avatar_data") or "")
+        consent_analytics = 1 if data.get("consent_analytics", existing.get("consent_analytics", 1)) else 0
+        consent_notifications = 1 if data.get("consent_notifications", existing.get("consent_notifications", 1)) else 0
 
         onboarding_completed = (
             1
@@ -722,7 +1121,9 @@ def profile_endpoint() -> Any:
                 age = ?, gender = ?, height_cm = ?, weight_kg = ?, target_weight_kg = ?,
                 activity_level = ?, goal = ?, daily_calories = ?, protein_g = ?, carbs_g = ?,
                 fat_g = ?, water_ml_target = ?, steps_target = ?, fasting_goal_hours = ?,
-                onboarding_completed = ?, preferences_json = ?, updated_at = ?
+                onboarding_completed = ?, preferences_json = ?, avatar_data = ?,
+                dietary_preference = ?, allergies = ?, consent_analytics = ?,
+                consent_notifications = ?, updated_at = ?
             WHERE user_id = ?
             """,
             (
@@ -742,6 +1143,11 @@ def profile_endpoint() -> Any:
                 fasting_goal_hours,
                 onboarding_completed,
                 json.dumps(existing_prefs),
+                avatar_data,
+                dietary_pref,
+                allergies,
+                consent_analytics,
+                consent_notifications,
                 now_iso,
                 user_id,
             ),
@@ -1606,8 +2012,9 @@ def search_foods() -> Any:
     user_id = g.user["user_id"]
 
     with db.get_conn() as conn:
-        prof_row = conn.execute("SELECT preferences_json FROM profiles WHERE user_id = ?", (user_id,)).fetchone()
+        prof_row = conn.execute("SELECT preferences_json, dietary_preference, allergies FROM profiles WHERE user_id = ?", (user_id,)).fetchone()
         user_prefs = normalize_preferences(prof_row["preferences_json"] if prof_row else "{}")
+        user_allergies = [a.strip().lower() for a in str(prof_row["allergies"] if prof_row else "").split(",") if a.strip()]
         if len(query) >= 2:
             conn.execute(
                 """
@@ -1699,6 +2106,11 @@ def search_foods() -> Any:
         )
     for item in combined:
         item.pop("_rel", None)
+        if user_allergies:
+            hay_alg = f"{item.get('name', '')} {item.get('ingredients', '')} {item.get('aliases', '')}".lower()
+            matched_alg = [alg for alg in user_allergies if alg in hay_alg]
+            if matched_alg:
+                item["allergen_warnings"] = matched_alg
 
     return jsonify(
         {
@@ -3212,7 +3624,7 @@ def recipes_endpoint() -> Any:
                 max(0, int(data.get("cook_minutes") or 0)),
                 servings,
                 str(data.get("instructions") or "").strip()[:4000],
-                str(data.get("image_data") or "")[:300000],
+                validate_safe_image_data_url(data.get("image_data")),
                 json.dumps(compact_ings),
                 json.dumps(total_nutr),
                 json.dumps(per_serving),
@@ -3274,7 +3686,11 @@ def recipe_detail_endpoint(recipe_id: int) -> Any:
                 max(0, int(data.get("cook_minutes") if "cook_minutes" in data else existing["cook_minutes"])),
                 servings,
                 str(data.get("instructions") if "instructions" in data else existing["instructions"]).strip()[:4000],
-                str(data.get("image_data") if "image_data" in data else existing["image_data"])[:300000],
+                (
+                    validate_safe_image_data_url(data.get("image_data"))
+                    if "image_data" in data
+                    else str(existing["image_data"] or "")
+                ),
                 json.dumps(compact_ings),
                 json.dumps(total_nutr),
                 json.dumps(per_serving),
@@ -3487,112 +3903,604 @@ def export_foods_csv() -> Any:
 
 
 # -------------------------
-# Admin Dashboard (Users & Sessions Management)
+# Admin Console (RBAC, Analytics, Users, Releases, Announcements & Audit Trail)
 # -------------------------
 
 
+@app.route("/api/admin/overview", methods=["GET"])
+@require_roles("support", "admin", "super_admin")
+def admin_overview() -> Any:
+    """Real-time database statistics, DAU/WAU/MAU, growth series & feature usage."""
+    today_dt = date.today()
+    today_s = today_dt.isoformat()
+    wau_s = (today_dt - timedelta(days=6)).isoformat()
+    mau_s = (today_dt - timedelta(days=29)).isoformat()
+    with db.get_conn() as conn:
+        totals = conn.execute(
+            """
+            SELECT COUNT(*) AS total_users,
+                   SUM(CASE WHEN is_guest = 0 AND account_status != 'system_peer' THEN 1 ELSE 0 END) AS registered_users,
+                   SUM(CASE WHEN is_guest = 1 THEN 1 ELSE 0 END) AS guest_users,
+                   SUM(CASE WHEN account_status = 'suspended' THEN 1 ELSE 0 END) AS suspended_users,
+                   SUM(CASE WHEN email_verified = 1 THEN 1 ELSE 0 END) AS verified_users,
+                   SUM(CASE WHEN substr(last_active_at, 1, 10) = ? THEN 1 ELSE 0 END) AS dau,
+                   SUM(CASE WHEN substr(last_active_at, 1, 10) >= ? THEN 1 ELSE 0 END) AS wau,
+                   SUM(CASE WHEN substr(last_active_at, 1, 10) >= ? THEN 1 ELSE 0 END) AS mau,
+                   SUM(CASE WHEN substr(created_at, 1, 10) >= ? AND is_guest = 0 AND account_status != 'system_peer' THEN 1 ELSE 0 END) AS new_7d
+            FROM users WHERE account_status != 'system_peer'
+            """,
+            (today_s, wau_s, mau_s, wau_s),
+        ).fetchone()
+        food_count = conn.execute("SELECT COUNT(*) AS c FROM food_logs").fetchone()["c"]
+        recipe_count = conn.execute("SELECT COUNT(*) AS c FROM saved_recipes").fetchone()["c"]
+        workout_count = conn.execute("SELECT COUNT(*) AS c FROM workout_logs").fetchone()["c"]
+        report_count = conn.execute("SELECT COUNT(*) AS c FROM ai_reports").fetchone()["c"]
+        meas_count = conn.execute("SELECT COUNT(*) AS c FROM body_measurements").fetchone()["c"]
+        session_count = conn.execute("SELECT COUNT(*) AS c FROM sessions").fetchone()["c"]
+
+        trend_rows = conn.execute(
+            """
+            SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS regs
+            FROM users
+            WHERE substr(created_at, 1, 10) >= ? AND account_status != 'system_peer'
+            GROUP BY day ORDER BY day ASC
+            """,
+            ((today_dt - timedelta(days=13)).isoformat(),),
+        ).fetchall()
+        meal_trend = conn.execute(
+            """
+            SELECT log_date AS day, COUNT(*) AS logs
+            FROM food_logs
+            WHERE log_date >= ?
+            GROUP BY log_date ORDER BY log_date ASC
+            """,
+            ((today_dt - timedelta(days=13)).isoformat(),),
+        ).fetchall()
+
+    reg_map = {r["day"]: r["regs"] for r in trend_rows}
+    meal_map = {r["day"]: r["logs"] for r in meal_trend}
+    growth_series = []
+    for i in range(13, -1, -1):
+        d_s = (today_dt - timedelta(days=i)).isoformat()
+        growth_series.append({"date": d_s, "registrations": reg_map.get(d_s, 0), "food_logs": meal_map.get(d_s, 0)})
+
+    return jsonify(
+        {
+            "overview": {
+                "total_users": totals["total_users"] or 0,
+                "registered_users": totals["registered_users"] or 0,
+                "guest_users": totals["guest_users"] or 0,
+                "suspended_users": totals["suspended_users"] or 0,
+                "verified_users": totals["verified_users"] or 0,
+                "dau": totals["dau"] or 0,
+                "wau": totals["wau"] or 0,
+                "mau": totals["mau"] or 0,
+                "new_7d": totals["new_7d"] or 0,
+                "total_food_logs": food_count,
+                "total_recipes": recipe_count,
+                "total_workouts": workout_count,
+                "total_reports": report_count,
+                "total_measurements": meas_count,
+                "active_sessions": session_count,
+            },
+            "feature_usage": [
+                {"feature": "Food Diary Logs", "count": food_count},
+                {"feature": "Saved Recipes", "count": recipe_count},
+                {"feature": "Gym Workouts", "count": workout_count},
+                {"feature": "Body Measurements", "count": meas_count},
+                {"feature": "Analytics Reports", "count": report_count},
+            ],
+            "growth_series": growth_series,
+            "viewer_role": g.user.get("role", "admin"),
+        }
+    )
+
+
 @app.route("/api/admin/users", methods=["GET"])
-@require_admin
+@require_roles("support", "admin", "super_admin")
 def admin_list_users() -> Any:
-    """List all registered permanent & guest users with BMI, logs count, and device sessions."""
+    """List users with status, verification, activity summary & counts (zero credentials exposed)."""
     q = (request.args.get("q") or "").strip().lower()
     flt = (request.args.get("filter") or "all").strip().lower()
+    sort_by = (request.args.get("sort") or "newest").strip().lower()
 
     with db.get_conn() as conn:
         rows = conn.execute(
             """
-            SELECT u.id, u.email, u.name, u.is_admin, u.is_guest, u.created_at,
-                   p.goal, p.weight_kg, p.height_cm, p.daily_calories, p.onboarding_completed,
+            SELECT u.id, u.email, u.name, u.is_admin, u.role, u.is_guest,
+                   u.account_status, u.email_verified, u.mfa_enabled,
+                   u.failed_login_attempts, u.last_login_at, u.last_active_at,
+                   u.suspended_reason, u.created_at,
+                   p.goal, p.weight_kg, p.height_cm, p.daily_calories, p.dietary_preference,
                    (SELECT COUNT(*) FROM food_logs f WHERE f.user_id = u.id) AS food_count,
+                   (SELECT COUNT(*) FROM saved_recipes r WHERE r.user_id = u.id) AS recipe_count,
                    (SELECT COUNT(*) FROM workout_logs w WHERE w.user_id = u.id) AS workout_count,
                    (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id) AS active_sessions,
-                   (SELECT GROUP_CONCAT(DISTINCT s.platform) FROM sessions s WHERE s.user_id = u.id) AS platforms,
-                   (SELECT MAX(s.last_seen) FROM sessions s WHERE s.user_id = u.id) AS last_seen
+                   (SELECT GROUP_CONCAT(DISTINCT s.platform) FROM sessions s WHERE s.user_id = u.id) AS platforms
             FROM users u
             LEFT JOIN profiles p ON p.user_id = u.id
+            WHERE u.account_status != 'system_peer'
             ORDER BY u.id DESC
             """
         ).fetchall()
-        total_food = conn.execute("SELECT COUNT(*) AS c FROM food_logs").fetchone()["c"]
-        total_sess = conn.execute("SELECT COUNT(*) AS c FROM sessions").fetchone()["c"]
 
-    all_users = []
+    users_list = []
     for r in rows:
         item = dict(r)
+        role_val = item.get("role") or ("super_admin" if item.get("is_admin") else "user")
         bmi_info = db.calculate_bmi(float(item.get("height_cm") or 170), float(item.get("weight_kg") or 70))
-        item["is_admin"] = bool(item.get("is_admin"))
-        item["is_guest"] = bool(item.get("is_guest"))
-        item["onboarding_completed"] = bool(item.get("onboarding_completed"))
-        item["bmi"] = bmi_info["bmi"]
-        item["bmi_category"] = bmi_info["bmi_category"]
-        item["platforms"] = item.get("platforms") or "none"
-        all_users.append(item)
-
-    stats = {
-        "total_users": len(all_users),
-        "permanent_users": sum(1 for u in all_users if not u["is_guest"]),
-        "guest_users": sum(1 for u in all_users if u["is_guest"]),
-        "admin_users": sum(1 for u in all_users if u["is_admin"]),
-        "active_sessions": total_sess,
-        "total_food_logs": total_food,
-    }
+        users_list.append(
+            {
+                "id": item["id"],
+                "name": item["name"],
+                "email": item["email"],
+                "role": role_val,
+                "is_admin": role_val in ("admin", "super_admin", "support"),
+                "is_guest": bool(item.get("is_guest")),
+                "account_status": item.get("account_status") or "active",
+                "email_verified": bool(item.get("email_verified")),
+                "mfa_enabled": bool(item.get("mfa_enabled")),
+                "failed_login_attempts": int(item.get("failed_login_attempts") or 0),
+                "last_login_at": item.get("last_login_at") or "",
+                "last_active_at": item.get("last_active_at") or item.get("created_at") or "",
+                "suspended_reason": item.get("suspended_reason") or "",
+                "created_at": item["created_at"],
+                "goal": item.get("goal") or "maintain",
+                "dietary_preference": item.get("dietary_preference") or "omnivore",
+                "daily_calories": item.get("daily_calories") or 2200,
+                "bmi": bmi_info["bmi"],
+                "food_count": int(item.get("food_count") or 0),
+                "recipe_count": int(item.get("recipe_count") or 0),
+                "workout_count": int(item.get("workout_count") or 0),
+                "active_sessions": int(item.get("active_sessions") or 0),
+                "platforms": item.get("platforms") or "none",
+            }
+        )
 
     filtered = []
-    for u in all_users:
+    for u in users_list:
         if flt == "guest" and not u["is_guest"]:
             continue
         if flt == "permanent" and u["is_guest"]:
             continue
+        if flt == "suspended" and u["account_status"] != "suspended":
+            continue
+        if flt == "verified" and not u["email_verified"]:
+            continue
+        if flt == "unverified" and u["email_verified"]:
+            continue
         if flt == "admin" and not u["is_admin"]:
             continue
-        if q and q not in u["name"].lower() and q not in u["email"].lower():
+        if q and q not in u["name"].lower() and q not in u["email"].lower() and str(u["id"]) != q:
             continue
         filtered.append(u)
 
-    return jsonify({"stats": stats, "users": filtered})
+    if sort_by == "active":
+        filtered.sort(key=lambda x: x["last_active_at"], reverse=True)
+    elif sort_by == "meals":
+        filtered.sort(key=lambda x: x["food_count"], reverse=True)
+    elif sort_by == "recipes":
+        filtered.sort(key=lambda x: x["recipe_count"], reverse=True)
+
+    return jsonify({"users": filtered, "total": len(filtered)})
 
 
-@app.route("/api/admin/users/<int:target_id>/toggle-admin", methods=["POST"])
-@require_admin
-def admin_toggle_role(target_id: int) -> Any:
-    if target_id == g.user["user_id"]:
-        return jsonify({"error": "Cannot change your own admin role"}), 400
+@app.route("/api/admin/users/<int:target_id>", methods=["GET"])
+@require_roles("support", "admin", "super_admin")
+def admin_user_details(target_id: int) -> Any:
+    """Detailed view of account metadata, login events, device sessions, nutrition & usage — NEVER credentials."""
     with db.get_conn() as conn:
-        u = conn.execute("SELECT id, is_admin, is_guest FROM users WHERE id = ?", (target_id,)).fetchone()
+        u = conn.execute(
+            """
+            SELECT id, email, name, is_admin, role, is_guest, account_status,
+                   email_verified, mfa_enabled, failed_login_attempts,
+                   last_login_at, last_active_at, suspended_reason, suspended_at, created_at
+            FROM users WHERE id = ?
+            """,
+            (target_id,),
+        ).fetchone()
         if not u:
             return jsonify({"error": "User not found"}), 404
-        if u["is_guest"]:
-            return jsonify({"error": "Guest accounts cannot be made admin"}), 400
-        next_role = 0 if u["is_admin"] else 1
-        conn.execute("UPDATE users SET is_admin = ? WHERE id = ?", (next_role, target_id))
+        prof = conn.execute("SELECT * FROM profiles WHERE user_id = ?", (target_id,)).fetchone()
+        sessions = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT device_name, platform, mfa_verified, last_seen, created_at FROM sessions WHERE user_id = ? ORDER BY last_seen DESC LIMIT 15",
+                (target_id,),
+            ).fetchall()
+        ]
+        logins = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT event_type, ip_address, platform, details, created_at FROM login_events WHERE user_id = ? ORDER BY id DESC LIMIT 20",
+                (target_id,),
+            ).fetchall()
+        ]
+        recent_meals = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT log_date, meal_type, food_name, calories, protein_g FROM food_logs WHERE user_id = ? ORDER BY id DESC LIMIT 10",
+                (target_id,),
+            ).fetchall()
+        ]
+        recipes = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT id, recipe_name, cuisine, servings, times_logged, created_at FROM saved_recipes WHERE user_id = ? ORDER BY id DESC LIMIT 10",
+                (target_id,),
+            ).fetchall()
+        ]
+        weights = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT log_date, weight_kg FROM daily_metrics WHERE user_id = ? AND weight_kg IS NOT NULL ORDER BY log_date DESC LIMIT 14",
+                (target_id,),
+            ).fetchall()
+        ]
+
+    u_dict = dict(u)
+    u_dict["role"] = u_dict.get("role") or ("super_admin" if u_dict.get("is_admin") else "user")
+    return jsonify(
+        {
+            "account": {
+                "id": u_dict["id"],
+                "name": u_dict["name"],
+                "email": u_dict["email"],
+                "role": u_dict["role"],
+                "account_status": u_dict["account_status"],
+                "email_verified": bool(u_dict["email_verified"]),
+                "mfa_enabled": bool(u_dict["mfa_enabled"]),
+                "is_guest": bool(u_dict["is_guest"]),
+                "failed_login_attempts": int(u_dict["failed_login_attempts"] or 0),
+                "last_login_at": u_dict["last_login_at"],
+                "last_active_at": u_dict["last_active_at"],
+                "suspended_reason": u_dict["suspended_reason"],
+                "suspended_at": u_dict["suspended_at"],
+                "created_at": u_dict["created_at"],
+            },
+            "nutrition": sanitize_profile(dict(prof)) if prof else None,
+            "sessions": sessions,
+            "login_events": logins,
+            "recent_meals": recent_meals,
+            "recipes": recipes,
+            "weight_history": weights,
+        }
+    )
+
+
+@app.route("/api/admin/users/<int:target_id>/suspend", methods=["POST"])
+@require_roles("admin", "super_admin")
+def admin_suspend_user(target_id: int) -> Any:
+    if target_id == g.user["user_id"]:
+        return jsonify({"error": "Cannot suspend your own account"}), 400
+    reason = str((request.get_json(silent=True) or {}).get("reason") or "Policy review").strip()[:200]
+    now_iso = db.utc_now_iso()
+    with db.get_conn() as conn:
+        u = conn.execute("SELECT id, email, role FROM users WHERE id = ?", (target_id,)).fetchone()
+        if not u:
+            return jsonify({"error": "User not found"}), 404
+        if u["role"] == "super_admin" and g.user["role"] != "super_admin":
+            return jsonify({"error": "Only Super Admin can suspend another Super Admin"}), 403
+        conn.execute(
+            "UPDATE users SET account_status = 'suspended', suspended_reason = ?, suspended_at = ? WHERE id = ?",
+            (reason, now_iso, target_id),
+        )
+        conn.execute("DELETE FROM sessions WHERE user_id = ?", (target_id,))
+        db.log_admin_audit(
+            conn, g.user["user_id"], g.user["email"], g.user["role"],
+            "suspend_user", target_id, u["email"], {"reason": reason}, get_client_ip()
+        )
         conn.commit()
-    return jsonify({"is_admin": bool(next_role)})
+    return jsonify({"account_status": "suspended"})
+
+
+@app.route("/api/admin/users/<int:target_id>/reactivate", methods=["POST"])
+@require_roles("admin", "super_admin")
+def admin_reactivate_user(target_id: int) -> Any:
+    with db.get_conn() as conn:
+        u = conn.execute("SELECT id, email FROM users WHERE id = ?", (target_id,)).fetchone()
+        if not u:
+            return jsonify({"error": "User not found"}), 404
+        conn.execute(
+            "UPDATE users SET account_status = 'active', suspended_reason = '', suspended_at = '', failed_login_attempts = 0, locked_until = '' WHERE id = ?",
+            (target_id,),
+        )
+        db.log_admin_audit(
+            conn, g.user["user_id"], g.user["email"], g.user["role"],
+            "reactivate_user", target_id, u["email"], {}, get_client_ip()
+        )
+        conn.commit()
+    return jsonify({"account_status": "active"})
+
+
+@app.route("/api/admin/users/<int:target_id>/reset-password", methods=["POST"])
+@require_roles("admin", "super_admin")
+def admin_initiate_password_reset(target_id: int) -> Any:
+    """Issue a time-limited password reset token without accessing or exposing any password."""
+    with db.get_conn() as conn:
+        u = conn.execute("SELECT id, email, is_guest FROM users WHERE id = ?", (target_id,)).fetchone()
+        if not u or u["is_guest"]:
+            return jsonify({"error": "Permanent user not found"}), 404
+        raw_tok = secrets.token_urlsafe(24)
+        tok_hash = db.hash_token(raw_tok)
+        exp = (datetime.now(timezone.utc) + timedelta(minutes=30)).replace(microsecond=0).isoformat()
+        conn.execute(
+            "INSERT INTO password_reset_tokens (token_hash, user_id, email, initiated_by_admin, expires_at, created_at) VALUES (?, ?, ?, 1, ?, ?)",
+            (tok_hash, target_id, u["email"], exp, db.utc_now_iso()),
+        )
+        conn.execute("DELETE FROM sessions WHERE user_id = ?", (target_id,))
+        db.log_admin_audit(
+            conn, g.user["user_id"], g.user["email"], g.user["role"],
+            "initiate_password_reset", target_id, u["email"], {"expires_minutes": 30}, get_client_ip()
+        )
+        conn.commit()
+    return jsonify({"reset_token": raw_tok, "expires_at": exp, "message": "One-time reset token issued cleanly; existing sessions revoked."})
+
+
+@app.route("/api/admin/users/<int:target_id>/role", methods=["POST"])
+@require_roles("super_admin")
+def admin_change_role(target_id: int) -> Any:
+    if target_id == g.user["user_id"]:
+        return jsonify({"error": "Cannot modify your own Super Admin role"}), 400
+    new_role = str((request.get_json(silent=True) or {}).get("role") or "").strip().lower()
+    if new_role not in ROLE_HIERARCHY:
+        return jsonify({"error": "Invalid role"}), 400
+    with db.get_conn() as conn:
+        u = conn.execute("SELECT id, email, role, is_guest FROM users WHERE id = ?", (target_id,)).fetchone()
+        if not u or u["is_guest"]:
+            return jsonify({"error": "Permanent user not found"}), 404
+        is_adm = 1 if new_role in ("admin", "super_admin") else 0
+        conn.execute("UPDATE users SET role = ?, is_admin = ? WHERE id = ?", (new_role, is_adm, target_id))
+        db.log_admin_audit(
+            conn, g.user["user_id"], g.user["email"], g.user["role"],
+            "change_role", target_id, u["email"], {"from": u["role"], "to": new_role}, get_client_ip()
+        )
+        conn.commit()
+    return jsonify({"role": new_role})
 
 
 @app.route("/api/admin/users/<int:target_id>/revoke", methods=["POST"])
-@require_admin
+@require_roles("admin", "super_admin")
 def admin_revoke_sessions(target_id: int) -> Any:
     with db.get_conn() as conn:
+        u = conn.execute("SELECT email FROM users WHERE id = ?", (target_id,)).fetchone()
         cur = conn.execute("DELETE FROM sessions WHERE user_id = ?", (target_id,))
+        if u:
+            db.log_admin_audit(
+                conn, g.user["user_id"], g.user["email"], g.user["role"],
+                "revoke_sessions", target_id, u["email"], {"revoked": cur.rowcount}, get_client_ip()
+            )
         conn.commit()
     return jsonify({"revoked": cur.rowcount})
 
 
 @app.route("/api/admin/users/<int:target_id>", methods=["DELETE"])
-@require_admin
+@require_roles("super_admin")
 def admin_delete_user(target_id: int) -> Any:
     if target_id == g.user["user_id"]:
-        return jsonify({"error": "Cannot delete your own active admin account"}), 400
+        return jsonify({"error": "Cannot delete your own active Super Admin account"}), 400
+    confirm_email = str((request.get_json(silent=True) or {}).get("confirm_email") or "").strip().lower()
     with db.get_conn() as conn:
-        cur = conn.execute("DELETE FROM users WHERE id = ?", (target_id,))
-        conn.commit()
-        if cur.rowcount == 0:
+        u = conn.execute("SELECT id, email FROM users WHERE id = ?", (target_id,)).fetchone()
+        if not u:
             return jsonify({"error": "User not found"}), 404
+        if confirm_email != u["email"].lower():
+            return jsonify({"error": "Confirmation email does not match target account"}), 400
+        db.log_admin_audit(
+            conn, g.user["user_id"], g.user["email"], g.user["role"],
+            "delete_user", target_id, u["email"], {}, get_client_ip()
+        )
+        conn.execute("DELETE FROM users WHERE id = ?", (target_id,))
+        conn.commit()
+    return jsonify({"ok": True})
+
+
+@app.route("/api/admin/audit-logs", methods=["GET"])
+@require_roles("admin", "super_admin")
+def admin_audit_logs() -> Any:
+    with db.get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM admin_audit_logs ORDER BY id DESC LIMIT 100"
+        ).fetchall()
+    return jsonify({"logs": [dict(r) for r in rows]})
+
+
+@app.route("/api/admin/settings", methods=["GET", "PUT"])
+@require_roles("super_admin")
+def admin_system_settings() -> Any:
+    with db.get_conn() as conn:
+        if request.method == "GET":
+            rows = conn.execute("SELECT key, value_json, updated_at FROM app_settings").fetchall()
+            out = {r["key"]: json.loads(r["value_json"]) for r in rows}
+            return jsonify({"settings": out})
+        data = request.get_json(silent=True) or {}
+        now_iso = db.utc_now_iso()
+        allowed = {
+            "allow_guest_mode": lambda v: bool(v),
+            "max_failed_logins": lambda v: int(clamp_float(v, 3, 20, 5)),
+            "lockout_minutes": lambda v: int(clamp_float(v, 1, 120, 10)),
+            "maintenance_banner": lambda v: str(v or "").strip()[:240],
+        }
+        changed = {}
+        for k, norm in allowed.items():
+            if k in data:
+                val = norm(data[k])
+                changed[k] = val
+                conn.execute(
+                    "INSERT INTO app_settings (key, value_json, updated_by, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_by=excluded.updated_by, updated_at=excluded.updated_at",
+                    (k, json.dumps(val), g.user["user_id"], now_iso),
+                )
+        db.log_admin_audit(
+            conn, g.user["user_id"], g.user["email"], g.user["role"],
+            "update_system_settings", None, "app_settings", changed, get_client_ip()
+        )
+        conn.commit()
+        rows = conn.execute("SELECT key, value_json FROM app_settings").fetchall()
+    return jsonify({"settings": {r["key"]: json.loads(r["value_json"]) for r in rows}})
+
+
+# -------------------------
+# Releases & Notifications Center
+# -------------------------
+
+
+@app.route("/api/admin/releases", methods=["GET", "POST"])
+@require_roles("support", "admin", "super_admin")
+def admin_releases_endpoint() -> Any:
+    with db.get_conn() as conn:
+        if request.method == "GET":
+            rows = conn.execute(
+                """
+                SELECT r.*,
+                       (SELECT COUNT(*) FROM update_events ue WHERE ue.release_id = r.id AND ue.event_type = 'checked') AS checks_count,
+                       (SELECT COUNT(*) FROM update_events ue WHERE ue.release_id = r.id AND ue.event_type = 'started') AS started_count,
+                       (SELECT COUNT(*) FROM update_events ue WHERE ue.release_id = r.id AND ue.event_type = 'completed') AS completed_count
+                FROM app_releases r ORDER BY r.version_code DESC, r.id DESC LIMIT 30
+                """
+            ).fetchall()
+            return jsonify({"releases": [dict(r) for r in rows]})
+
+        if g.user["role"] not in ("admin", "super_admin"):
+            return jsonify({"error": "Only Admin or Super Admin can publish releases"}), 403
+        data = request.get_json(silent=True) or {}
+        ver = str(data.get("version_name") or "").strip()[:24]
+        title = str(data.get("release_title") or "").strip()[:120]
+        if not ver or not title:
+            return jsonify({"error": "Version name and release title required"}), 400
+        code = int(clamp_float(data.get("version_code") or (APP_BUILD + 1), 1, 99999, APP_BUILD + 1))
+        platform = str(data.get("platform") or "android").lower()
+        channel = str(data.get("channel") or ("play_store" if platform == "android" else "web")).lower()
+        notes = str(data.get("release_notes") or "").strip()[:2000]
+        min_ver = str(data.get("min_supported_version") or "3.0.0").strip()[:24]
+        is_mand = 1 if data.get("is_mandatory") else 0
+        dl_url = str(data.get("download_url") or "").strip()[:300]
+        checksum = str(data.get("sha256_checksum") or "").strip()[:128]
+        status = str(data.get("status") or "published").lower()
+        now_iso = db.utc_now_iso()
+        cur = conn.execute(
+            """
+            INSERT INTO app_releases (
+                version_name, version_code, platform, channel, release_title, release_notes,
+                min_supported_version, is_mandatory, download_url, sha256_checksum, status,
+                published_at, created_by, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (ver, code, platform, channel, title, notes, min_ver, is_mand, dl_url, checksum, status, now_iso, g.user["user_id"], now_iso),
+        )
+        rid = cur.lastrowid
+        if data.get("publish_announcement", True) and status == "published":
+            conn.execute(
+                "INSERT INTO announcements (title, message, category, target_audience, release_id, status, created_by, created_at) VALUES (?, ?, 'release', 'all', ?, 'published', ?, ?)",
+                (f"Update {ver}: {title}", notes or f"AuraFit {ver} is now available.", rid, g.user["user_id"], now_iso),
+            )
+        db.log_admin_audit(
+            conn, g.user["user_id"], g.user["email"], g.user["role"],
+            "publish_release", rid, f"{ver} ({channel})", {"mandatory": bool(is_mand)}, get_client_ip()
+        )
+        conn.commit()
+    return jsonify({"id": rid, "version_name": ver, "status": status}), 201
+
+
+@app.route("/api/admin/releases/<int:release_id>", methods=["PATCH"])
+@require_roles("admin", "super_admin")
+def admin_update_release(release_id: int) -> Any:
+    data = request.get_json(silent=True) or {}
+    with db.get_conn() as conn:
+        row = conn.execute("SELECT * FROM app_releases WHERE id = ?", (release_id,)).fetchone()
+        if not row:
+            return jsonify({"error": "Release not found"}), 404
+        status = str(data.get("status") or row["status"]).lower()
+        is_mand = 1 if ("is_mandatory" in data and data["is_mandatory"]) else (0 if "is_mandatory" in data else row["is_mandatory"])
+        conn.execute("UPDATE app_releases SET status = ?, is_mandatory = ? WHERE id = ?", (status, is_mand, release_id))
+        db.log_admin_audit(
+            conn, g.user["user_id"], g.user["email"], g.user["role"],
+            "update_release", release_id, row["version_name"], {"status": status, "is_mandatory": bool(is_mand)}, get_client_ip()
+        )
+        conn.commit()
+    return jsonify({"ok": True})
+
+
+@app.route("/api/admin/announcements", methods=["GET", "POST"])
+@require_roles("support", "admin", "super_admin")
+def admin_announcements_endpoint() -> Any:
+    with db.get_conn() as conn:
+        if request.method == "GET":
+            rows = conn.execute(
+                """
+                SELECT a.*,
+                       (SELECT COUNT(*) FROM notification_reads nr WHERE nr.notification_id = a.id) AS read_count
+                FROM announcements a ORDER BY a.id DESC LIMIT 40
+                """
+            ).fetchall()
+            return jsonify({"announcements": [dict(r) for r in rows]})
+
+        if g.user["role"] not in ("admin", "super_admin"):
+            return jsonify({"error": "Only Admin or Super Admin can publish announcements"}), 403
+        data = request.get_json(silent=True) or {}
+        title = str(data.get("title") or "").strip()[:120]
+        msg = str(data.get("message") or "").strip()[:1000]
+        if not title or not msg:
+            return jsonify({"error": "Title and message required"}), 400
+        cat = str(data.get("category") or "feature").lower()
+        aud = str(data.get("target_audience") or "all").lower()
+        sched = str(data.get("scheduled_for") or "").strip()[:40]
+        now_iso = db.utc_now_iso()
+        status = "scheduled" if sched and sched > now_iso else "published"
+        cur = conn.execute(
+            "INSERT INTO announcements (title, message, category, target_audience, scheduled_for, status, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (title, msg, cat, aud, sched, status, g.user["user_id"], now_iso),
+        )
+        db.log_admin_audit(
+            conn, g.user["user_id"], g.user["email"], g.user["role"],
+            "create_announcement", cur.lastrowid, title, {"audience": aud, "status": status}, get_client_ip()
+        )
+        conn.commit()
+    return jsonify({"id": cur.lastrowid, "status": status}), 201
+
+
+@app.route("/api/notifications", methods=["GET"])
+@require_auth
+def user_notifications() -> Any:
+    """Fetch active published/due announcements & unread counts respecting user role/platform."""
+    now_iso = db.utc_now_iso()
+    user_id = g.user["user_id"]
+    plat = g.user.get("platform") or "web"
+    is_adm = g.user.get("role") in ("admin", "super_admin", "support")
+    allowed_aud = ["all", plat, "admins" if is_adm else "users"]
+    placeholders = ", ".join("?" for _ in allowed_aud)
+    with db.get_conn() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT a.*,
+                   CASE WHEN nr.read_at IS NOT NULL THEN 1 ELSE 0 END AS is_read
+            FROM announcements a
+            LEFT JOIN notification_reads nr ON nr.notification_id = a.id AND nr.user_id = ?
+            WHERE a.target_audience IN ({placeholders})
+              AND (a.status = 'published' OR (a.status = 'scheduled' AND a.scheduled_for <= ?))
+            ORDER BY a.id DESC LIMIT 25
+            """,
+            (user_id, *allowed_aud, now_iso),
+        ).fetchall()
+        maint = str(get_app_setting(conn, "maintenance_banner", "") or "")
+    items = [{**dict(r), "is_read": bool(r["is_read"])} for r in rows]
+    unread = sum(1 for x in items if not x["is_read"])
+    return jsonify({"notifications": items, "unread_count": unread, "maintenance_banner": maint})
+
+
+@app.route("/api/notifications/<int:notif_id>/read", methods=["POST"])
+@require_auth
+def mark_notification_read(notif_id: int) -> Any:
+    with db.get_conn() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO notification_reads (user_id, notification_id, read_at) VALUES (?, ?, ?)",
+            (g.user["user_id"], notif_id, db.utc_now_iso()),
+        )
+        conn.commit()
     return jsonify({"ok": True})
 
 
 # -------------------------
-# In-App Update Checker
+# In-App Update Checker & Channel-Aware Play Store / Direct APK Delivery
 # -------------------------
 
 
@@ -3603,108 +4511,121 @@ def parse_semver_tuple(ver: str) -> tuple[int, int, int]:
     return (nums[0], nums[1], nums[2])
 
 
+@app.route("/api/app/update-event", methods=["POST"])
+@require_auth
+def track_update_event() -> Any:
+    data = request.get_json(silent=True) or {}
+    rel_id = data.get("release_id")
+    ev_type = str(data.get("event_type") or "checked").lower()
+    if ev_type not in ("checked", "dismissed", "started", "completed"):
+        ev_type = "checked"
+    with db.get_conn() as conn:
+        conn.execute(
+            "INSERT INTO update_events (user_id, release_id, client_version, platform, event_type, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (g.user["user_id"], rel_id, str(data.get("client_version") or APP_VERSION), str(data.get("platform") or "web"), ev_type, db.utc_now_iso()),
+        )
+        conn.commit()
+    return jsonify({"ok": True})
+
+
 @app.route("/api/app/update-check", methods=["GET"])
 @require_auth
 def check_app_update() -> Any:
-    """Check GitHub Releases (latest tag) for newer AuraFit builds & ABI APKs."""
+    """Check DB release table (by platform & channel) and GitHub Releases for non-Play direct APK channel."""
     client_version = (request.args.get("current_version") or APP_VERSION).strip()
+    platform = (request.args.get("platform") or g.user.get("platform") or "web").strip().lower()
+    channel = (request.args.get("channel") or ("direct_apk" if platform == "android" else "web")).strip().lower()
     try:
         client_build = int(request.args.get("current_build") or APP_BUILD)
     except ValueError:
         client_build = APP_BUILD
 
-    fallback_tag = f"v{APP_VERSION}"
-    fallback_assets = {
-        "universal": f"https://github.com/rokan27/aurafit/releases/download/{fallback_tag}/AuraFit-universal.apk",
-        "arm64_v8a": f"https://github.com/rokan27/aurafit/releases/download/{fallback_tag}/AuraFit-arm64-v8a.apk",
-        "armeabi_v7a": f"https://github.com/rokan27/aurafit/releases/download/{fallback_tag}/AuraFit-armeabi-v7a.apk",
-        "x86_64": f"https://github.com/rokan27/aurafit/releases/download/{fallback_tag}/AuraFit-x86_64.apk",
-    }
-    fallback_release_url = "https://github.com/rokan27/aurafit/releases/latest"
-
-    try:
-        resp = requests.get(
-            GITHUB_RELEASE_API,
-            timeout=5.0,
-            headers={"Accept": "application/vnd.github+json", "User-Agent": f"AuraFit-Updater/{APP_VERSION}"},
-        )
-        if not resp.ok:
-            return jsonify(
-                {
-                    "current_version": client_version,
-                    "current_build": client_build,
-                    "latest_version": APP_VERSION,
-                    "latest_build": APP_BUILD,
-                    "update_available": False,
-                    "release_url": fallback_release_url,
-                    "release_notes": "Could not reach GitHub Releases right now.",
-                    "assets": fallback_assets,
-                }
+    db_rel = None
+    with db.get_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT * FROM app_releases
+            WHERE status = 'published' AND platform = ? AND channel = ?
+            ORDER BY version_code DESC, id DESC LIMIT 1
+            """,
+            (platform, channel),
+        ).fetchone()
+        if not row:
+            row = conn.execute(
+                "SELECT * FROM app_releases WHERE status = 'published' AND platform = ? ORDER BY version_code DESC, id DESC LIMIT 1",
+                (platform,),
+            ).fetchone()
+        if row:
+            db_rel = dict(row)
+            conn.execute(
+                "INSERT INTO update_events (user_id, release_id, client_version, platform, event_type, created_at) VALUES (?, ?, ?, ?, 'checked', ?)",
+                (g.user["user_id"], db_rel["id"], client_version, platform, db.utc_now_iso()),
             )
-        rel = resp.json()
-        latest_version = APP_VERSION
-        latest_build = APP_BUILD
-        assets_map = dict(fallback_assets)
-        version_json_url = None
-        for a in rel.get("assets", []):
-            nm = str(a.get("name") or "")
-            dl = str(a.get("browser_download_url") or "")
-            if nm == "version.json" and dl:
-                version_json_url = dl
-            elif "arm64-v8a" in nm and dl:
-                assets_map["arm64_v8a"] = dl
-            elif "armeabi-v7a" in nm and dl:
-                assets_map["armeabi_v7a"] = dl
-            elif "x86_64" in nm and dl:
-                assets_map["x86_64"] = dl
-            elif "universal" in nm and dl:
-                assets_map["universal"] = dl
+            conn.commit()
 
-        if version_json_url:
-            try:
-                v_resp = requests.get(version_json_url, timeout=4.0)
-                if v_resp.ok:
-                    v_data = v_resp.json()
-                    latest_version = str(v_data.get("version") or latest_version)
-                    latest_build = int(v_data.get("version_code") or latest_build)
-            except (requests.RequestException, ValueError):
-                pass
-        else:
-            m = re.search(r"v?(\d+\.\d+\.\d+)", str(rel.get("tag_name") or rel.get("name") or ""))
-            if m:
-                latest_version = m.group(1)
+    latest_version = db_rel["version_name"] if db_rel else APP_VERSION
+    latest_build = int(db_rel["version_code"]) if db_rel else APP_BUILD
+    release_notes = db_rel["release_notes"] if db_rel else ""
+    release_title = db_rel["release_title"] if db_rel else f"AuraFit v{latest_version}"
+    min_supported = db_rel["min_supported_version"] if db_rel else "3.0.0"
+    is_mandatory = bool(db_rel["is_mandatory"]) if db_rel else False
+    sha256_checksum = db_rel["sha256_checksum"] if db_rel else ""
+    release_url = db_rel["download_url"] if db_rel else "https://github.com/rokan27/aurafit/releases/latest"
+    assets_map: dict[str, str] = {}
 
-        is_newer = (
-            parse_semver_tuple(latest_version) > parse_semver_tuple(client_version)
-            or latest_build > client_build
-        )
-        return jsonify(
-            {
-                "current_version": client_version,
-                "current_build": client_build,
-                "latest_version": latest_version,
-                "latest_build": latest_build,
-                "update_available": is_newer,
-                "published_at": rel.get("published_at") or "",
-                "release_url": rel.get("html_url") or fallback_release_url,
-                "release_notes": rel.get("body") or "",
-                "assets": assets_map,
-            }
-        )
-    except requests.RequestException:
-        return jsonify(
-            {
-                "current_version": client_version,
-                "current_build": client_build,
-                "latest_version": APP_VERSION,
-                "latest_build": APP_BUILD,
-                "update_available": False,
-                "offline": True,
-                "release_url": fallback_release_url,
-                "release_notes": "Offline — connect to the internet to check for updates.",
-                "assets": fallback_assets,
-            }
-        )
+    # Direct APK channel only (never bypass Google Play on play_store channel!)
+    if channel != "play_store":
+        try:
+            resp = requests.get(
+                GITHUB_RELEASE_API,
+                timeout=4.0,
+                headers={"Accept": "application/vnd.github+json", "User-Agent": f"AuraFit-Updater/{APP_VERSION}"},
+            )
+            if resp.ok:
+                rel = resp.json()
+                for a in rel.get("assets", []):
+                    nm, dl = str(a.get("name") or ""), str(a.get("browser_download_url") or "")
+                    if "arm64-v8a" in nm and dl:
+                        assets_map["arm64_v8a"] = dl
+                    elif "armeabi-v7a" in nm and dl:
+                        assets_map["armeabi_v7a"] = dl
+                    elif "x86_64" in nm and dl:
+                        assets_map["x86_64"] = dl
+                    elif "universal" in nm and dl:
+                        assets_map["universal"] = dl
+                m = re.search(r"v?(\d+\.\d+\.\d+)", str(rel.get("tag_name") or ""))
+                if m and parse_semver_tuple(m.group(1)) > parse_semver_tuple(latest_version):
+                    latest_version = m.group(1)
+                    release_url = rel.get("html_url") or release_url
+        except requests.RequestException:
+            pass
+
+    if parse_semver_tuple(client_version) < parse_semver_tuple(min_supported):
+        is_mandatory = True
+
+    is_newer = (
+        parse_semver_tuple(latest_version) > parse_semver_tuple(client_version)
+        or latest_build > client_build
+    )
+    return jsonify(
+        {
+            "release_id": db_rel["id"] if db_rel else None,
+            "channel": channel,
+            "platform": platform,
+            "current_version": client_version,
+            "current_build": client_build,
+            "latest_version": latest_version,
+            "latest_build": latest_build,
+            "release_title": release_title,
+            "release_notes": release_notes,
+            "min_supported_version": min_supported,
+            "is_mandatory": is_mandatory,
+            "update_available": is_newer,
+            "sha256_checksum": sha256_checksum,
+            "release_url": release_url,
+            "assets": assets_map,
+        }
+    )
 
 
 if __name__ == "__main__":

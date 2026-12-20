@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
 import os
 import secrets
 import sqlite3
+import struct
+import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -44,6 +47,38 @@ def verify_password(password: str, expected_hash: str, salt: str) -> bool:
     """Constant-time password verification."""
     digest, _ = hash_password(password, salt)
     return hmac.compare_digest(digest, expected_hash)
+
+
+def hash_token(raw_token: str) -> str:
+    """Hash transient verification/reset tokens using SHA-256 before DB persistence."""
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def generate_totp_secret() -> str:
+    """Generate a base32-encoded 20-byte secret for RFC 6238 TOTP MFA."""
+    return base64.b32encode(secrets.token_bytes(20)).decode("ascii").rstrip("=")
+
+
+def verify_totp_code(secret_b32: str, code: str, window: int = 1) -> bool:
+    """Verify a 6-digit RFC 6238 TOTP code against the base32 secret with +/-30s drift window."""
+    clean_code = "".join(ch for ch in str(code or "") if ch.isdigit())
+    if len(clean_code) != 6 or not secret_b32:
+        return False
+    padded = secret_b32.strip().upper() + "=" * ((8 - len(secret_b32.strip()) % 8) % 8)
+    try:
+        key = base64.b32decode(padded, casefold=True)
+    except Exception:
+        return False
+    now_step = int(time.time() // 30)
+    for offset in range(-window, window + 1):
+        msg = struct.pack(">Q", now_step + offset)
+        h = hmac.new(key, msg, hashlib.sha1).digest()
+        pos = h[-1] & 0x0F
+        num = ((h[pos] & 0x7F) << 24) | (h[pos + 1] << 16) | (h[pos + 2] << 8) | h[pos + 3]
+        otp = f"{num % 1_000_000:06d}"
+        if hmac.compare_digest(otp, clean_code):
+            return True
+    return False
 
 
 def calculate_targets(
@@ -270,7 +305,18 @@ def init_db() -> None:
                 password_hash TEXT NOT NULL,
                 salt TEXT NOT NULL,
                 is_admin INTEGER NOT NULL DEFAULT 0,
+                role TEXT NOT NULL DEFAULT 'user',
                 is_guest INTEGER NOT NULL DEFAULT 0,
+                account_status TEXT NOT NULL DEFAULT 'active',
+                email_verified INTEGER NOT NULL DEFAULT 0,
+                mfa_secret TEXT NOT NULL DEFAULT '',
+                mfa_enabled INTEGER NOT NULL DEFAULT 0,
+                failed_login_attempts INTEGER NOT NULL DEFAULT 0,
+                locked_until TEXT NOT NULL DEFAULT '',
+                last_login_at TEXT NOT NULL DEFAULT '',
+                last_active_at TEXT NOT NULL DEFAULT '',
+                suspended_reason TEXT NOT NULL DEFAULT '',
+                suspended_at TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL
             );
 
@@ -279,6 +325,7 @@ def init_db() -> None:
                 user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                 device_name TEXT NOT NULL,
                 platform TEXT NOT NULL,
+                mfa_verified INTEGER NOT NULL DEFAULT 1,
                 last_seen TEXT NOT NULL,
                 created_at TEXT NOT NULL
             );
@@ -302,6 +349,11 @@ def init_db() -> None:
                 fasting_goal_hours INTEGER NOT NULL DEFAULT 16,
                 onboarding_completed INTEGER NOT NULL DEFAULT 0,
                 preferences_json TEXT NOT NULL DEFAULT '{}',
+                avatar_data TEXT NOT NULL DEFAULT '',
+                dietary_preference TEXT NOT NULL DEFAULT 'omnivore',
+                allergies TEXT NOT NULL DEFAULT '',
+                consent_analytics INTEGER NOT NULL DEFAULT 1,
+                consent_notifications INTEGER NOT NULL DEFAULT 1,
                 updated_at TEXT NOT NULL
             );
 
@@ -453,6 +505,106 @@ def init_db() -> None:
                 joined_at TEXT NOT NULL,
                 UNIQUE(challenge_id, user_id)
             );
+
+            CREATE TABLE IF NOT EXISTS login_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+                email TEXT NOT NULL DEFAULT '',
+                event_type TEXT NOT NULL,
+                ip_address TEXT NOT NULL DEFAULT '',
+                user_agent TEXT NOT NULL DEFAULT '',
+                platform TEXT NOT NULL DEFAULT 'web',
+                details TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_login_events_user ON login_events(user_id, created_at);
+
+            CREATE TABLE IF NOT EXISTS password_reset_tokens (
+                token_hash TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                email TEXT NOT NULL,
+                initiated_by_admin INTEGER NOT NULL DEFAULT 0,
+                expires_at TEXT NOT NULL,
+                used_at TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS email_verification_tokens (
+                token_hash TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                expires_at TEXT NOT NULL,
+                used_at TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS admin_audit_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                actor_email TEXT NOT NULL,
+                actor_role TEXT NOT NULL,
+                action TEXT NOT NULL,
+                target_user_id INTEGER,
+                target_label TEXT NOT NULL DEFAULT '',
+                metadata_json TEXT NOT NULL DEFAULT '{}',
+                ip_address TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_audit_created ON admin_audit_logs(created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS app_releases (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                version_name TEXT NOT NULL,
+                version_code INTEGER NOT NULL,
+                platform TEXT NOT NULL DEFAULT 'android',
+                channel TEXT NOT NULL DEFAULT 'direct_apk',
+                release_title TEXT NOT NULL,
+                release_notes TEXT NOT NULL DEFAULT '',
+                min_supported_version TEXT NOT NULL DEFAULT '3.0.0',
+                is_mandatory INTEGER NOT NULL DEFAULT 0,
+                download_url TEXT NOT NULL DEFAULT '',
+                sha256_checksum TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'published',
+                published_at TEXT NOT NULL,
+                created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS update_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                release_id INTEGER REFERENCES app_releases(id) ON DELETE CASCADE,
+                client_version TEXT NOT NULL DEFAULT '',
+                platform TEXT NOT NULL DEFAULT 'web',
+                event_type TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS announcements (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                message TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'feature',
+                target_audience TEXT NOT NULL DEFAULT 'all',
+                release_id INTEGER REFERENCES app_releases(id) ON DELETE SET NULL,
+                scheduled_for TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'published',
+                created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS notification_reads (
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                notification_id INTEGER NOT NULL REFERENCES announcements(id) ON DELETE CASCADE,
+                read_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, notification_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value_json TEXT NOT NULL,
+                updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                updated_at TEXT NOT NULL
+            );
             """
         )
 
@@ -470,23 +622,50 @@ def init_db() -> None:
             row["name"]
             for row in conn.execute("PRAGMA table_info(users)").fetchall()
         }
-        if "is_admin" not in user_cols:
-            conn.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
-        if "is_guest" not in user_cols:
-            conn.execute("ALTER TABLE users ADD COLUMN is_guest INTEGER NOT NULL DEFAULT 0")
+        user_migrations = {
+            "is_admin": "INTEGER NOT NULL DEFAULT 0",
+            "role": "TEXT NOT NULL DEFAULT 'user'",
+            "is_guest": "INTEGER NOT NULL DEFAULT 0",
+            "account_status": "TEXT NOT NULL DEFAULT 'active'",
+            "email_verified": "INTEGER NOT NULL DEFAULT 0",
+            "mfa_secret": "TEXT NOT NULL DEFAULT ''",
+            "mfa_enabled": "INTEGER NOT NULL DEFAULT 0",
+            "failed_login_attempts": "INTEGER NOT NULL DEFAULT 0",
+            "locked_until": "TEXT NOT NULL DEFAULT ''",
+            "last_login_at": "TEXT NOT NULL DEFAULT ''",
+            "last_active_at": "TEXT NOT NULL DEFAULT ''",
+            "suspended_reason": "TEXT NOT NULL DEFAULT ''",
+            "suspended_at": "TEXT NOT NULL DEFAULT ''",
+        }
+        for col_name, col_def in user_migrations.items():
+            if col_name not in user_cols:
+                conn.execute(f"ALTER TABLE users ADD COLUMN {col_name} {col_def}")
+
+        # Backfill role from legacy is_admin flag cleanly
+        conn.execute("UPDATE users SET role = 'super_admin' WHERE is_admin = 1 AND (role = '' OR role = 'user')")
+
+        sess_cols = {row["name"] for row in conn.execute("PRAGMA table_info(sessions)").fetchall()}
+        if "mfa_verified" not in sess_cols:
+            conn.execute("ALTER TABLE sessions ADD COLUMN mfa_verified INTEGER NOT NULL DEFAULT 1")
 
         prof_cols = {
             row["name"]
             for row in conn.execute("PRAGMA table_info(profiles)").fetchall()
         }
-        if "fasting_start_iso" not in prof_cols:
-            conn.execute("ALTER TABLE profiles ADD COLUMN fasting_start_iso TEXT NOT NULL DEFAULT ''")
-        if "fasting_goal_hours" not in prof_cols:
-            conn.execute("ALTER TABLE profiles ADD COLUMN fasting_goal_hours INTEGER NOT NULL DEFAULT 16")
-        if "onboarding_completed" not in prof_cols:
-            conn.execute("ALTER TABLE profiles ADD COLUMN onboarding_completed INTEGER NOT NULL DEFAULT 1")
-        if "preferences_json" not in prof_cols:
-            conn.execute("ALTER TABLE profiles ADD COLUMN preferences_json TEXT NOT NULL DEFAULT '{}'")
+        prof_migrations = {
+            "fasting_start_iso": "TEXT NOT NULL DEFAULT ''",
+            "fasting_goal_hours": "INTEGER NOT NULL DEFAULT 16",
+            "onboarding_completed": "INTEGER NOT NULL DEFAULT 1",
+            "preferences_json": "TEXT NOT NULL DEFAULT '{}'",
+            "avatar_data": "TEXT NOT NULL DEFAULT ''",
+            "dietary_preference": "TEXT NOT NULL DEFAULT 'omnivore'",
+            "allergies": "TEXT NOT NULL DEFAULT ''",
+            "consent_analytics": "INTEGER NOT NULL DEFAULT 1",
+            "consent_notifications": "INTEGER NOT NULL DEFAULT 1",
+        }
+        for col_name, col_def in prof_migrations.items():
+            if col_name not in prof_cols:
+                conn.execute(f"ALTER TABLE profiles ADD COLUMN {col_name} {col_def}")
 
         rec_cols = {
             row["name"]
@@ -508,13 +687,141 @@ def init_db() -> None:
             if col_name not in rec_cols:
                 conn.execute(f"ALTER TABLE saved_recipes ADD COLUMN {col_name} {col_def}")
 
-        # Remove legacy demo account so users create their own account or use Guest mode
+        # Remove legacy demo account & enforce admin provisioning via env var if configured
         conn.execute("DELETE FROM users WHERE email = ?", ("demo@aurafit.app",))
         admin_email = os.environ.get("AURAFIT_ADMIN_EMAIL", "").strip().lower()
         if admin_email:
-            conn.execute("UPDATE users SET is_admin = 1 WHERE email = ?", (admin_email,))
+            conn.execute(
+                "UPDATE users SET is_admin = 1, role = 'super_admin' WHERE email = ?",
+                (admin_email,),
+            )
+        ensure_initial_releases_and_settings(conn)
         conn.commit()
         ensure_social_challenges(conn)
+
+
+def ensure_initial_releases_and_settings(conn: sqlite3.Connection) -> None:
+    """Seed initial release catalog & platform settings if missing."""
+    now_iso = utc_now_iso()
+    if conn.execute("SELECT COUNT(*) AS c FROM app_releases").fetchone()["c"] == 0:
+        seeds = [
+            (
+                "3.0.0", 16, "android", "direct_apk",
+                "AuraFit v3.0.0 — Global Food DB & Recipe Builder",
+                "Complete UI redesign, Settings controls, Global + Indian search & Ingredient Recipe Builder.",
+                "3.0.0", 0,
+                "https://github.com/rokan27/aurafit/releases/tag/v3.0.0", "", "published", now_iso
+            ),
+            (
+                "4.0.0", 17, "android", "direct_apk",
+                "AuraFit v4.0.0 — Security Hardening, Notifications & Play Readiness",
+                "Added RBAC Admin Console (/admin), TOTP MFA, Dietary Allergy Alerts, Update Manager & Play Store In-App Updates.",
+                "3.0.0", 0,
+                "https://github.com/rokan27/aurafit/releases/tag/v4.0.0", "", "published", now_iso
+            ),
+            (
+                "4.0.0", 17, "android", "play_store",
+                "AuraFit v4.0.0 — Google Play Release",
+                "Official Google Play update with dietary personalization, security hardening & performance tuning.",
+                "3.0.0", 0,
+                "https://play.google.com/store/apps/details?id=com.aurafit.mobile", "", "published", now_iso
+            ),
+            (
+                "4.0.0", 17, "web", "web",
+                "AuraFit Web Platform v4.0.0",
+                "Production RBAC Admin Panel, In-App Notifications Center, Password Reset & Privacy Hub.",
+                "3.0.0", 0,
+                "/", "", "published", now_iso
+            ),
+        ]
+        for row in seeds:
+            conn.execute(
+                """
+                INSERT INTO app_releases (
+                    version_name, version_code, platform, channel, release_title, release_notes,
+                    min_supported_version, is_mandatory, download_url, sha256_checksum, status, published_at, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (*row, now_iso),
+            )
+
+    if conn.execute("SELECT COUNT(*) AS c FROM announcements").fetchone()["c"] == 0:
+        conn.execute(
+            """
+            INSERT INTO announcements (title, message, category, target_audience, status, created_at)
+            VALUES (?, ?, 'release', 'all', 'published', ?)
+            """,
+            (
+                "Welcome to AuraFit v4.0",
+                "Enjoy personalized allergy alerts, dietary meal preferences, multi-step onboarding, and instant sync notifications.",
+                now_iso,
+            ),
+        )
+
+    defaults = {
+        "allow_guest_mode": True,
+        "max_failed_logins": 5,
+        "lockout_minutes": 10,
+        "maintenance_banner": "",
+    }
+    for k, v in defaults.items():
+        conn.execute(
+            "INSERT OR IGNORE INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)",
+            (k, json.dumps(v), now_iso),
+        )
+
+
+def log_admin_audit(
+    conn: sqlite3.Connection,
+    actor_user_id: int | None,
+    actor_email: str,
+    actor_role: str,
+    action: str,
+    target_user_id: int | None = None,
+    target_label: str = "",
+    metadata: dict[str, Any] | None = None,
+    ip_address: str = "",
+) -> None:
+    """Append an immutable administrative audit record."""
+    conn.execute(
+        """
+        INSERT INTO admin_audit_logs (
+            actor_user_id, actor_email, actor_role, action,
+            target_user_id, target_label, metadata_json, ip_address, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            actor_user_id,
+            actor_email,
+            actor_role,
+            action,
+            target_user_id,
+            target_label,
+            json.dumps(metadata or {}),
+            ip_address,
+            utc_now_iso(),
+        ),
+    )
+
+
+def record_login_event(
+    conn: sqlite3.Connection,
+    user_id: int | None,
+    email: str,
+    event_type: str,
+    ip_address: str = "",
+    user_agent: str = "",
+    platform: str = "web",
+    details: str = "",
+) -> None:
+    """Record security login/auth events for forensic inspection."""
+    conn.execute(
+        """
+        INSERT INTO login_events (user_id, email, event_type, ip_address, user_agent, platform, details, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (user_id, email, event_type, ip_address[:64], user_agent[:220], platform[:24], details[:200], utc_now_iso()),
+    )
 
 
 def ensure_social_challenges(conn: sqlite3.Connection) -> None:
@@ -533,14 +840,14 @@ def ensure_social_challenges(conn: sqlite3.Connection) -> None:
         ("kabir@campus.fit", "Kabir Mehta", 8700, 4100),
     ]
     peer_ids: list[int] = []
-    pw_hash, salt = hash_password("peer1234")
+    pw_hash, salt = hash_password(secrets.token_urlsafe(24))
     today = date.today()
 
     for email, name, avg_steps, gym_vol in peer_seeds:
         u = conn.execute("SELECT id FROM users WHERE email = ?", (email,)).fetchone()
         if not u:
             cur = conn.execute(
-                "INSERT INTO users (email, name, password_hash, salt, created_at) VALUES (?, ?, ?, ?, ?)",
+                "INSERT INTO users (email, name, password_hash, salt, role, account_status, created_at) VALUES (?, ?, ?, ?, 'user', 'system_peer', ?)",
                 (email, name, pw_hash, salt, now_iso),
             )
             uid = cur.lastrowid
@@ -589,254 +896,4 @@ def ensure_social_challenges(conn: sqlite3.Connection) -> None:
                 "INSERT OR IGNORE INTO challenge_members (challenge_id, user_id, joined_at) VALUES (?, ?, ?)",
                 (cid, uid, now_iso),
             )
-    conn.commit()
-
-
-def seed_demo_account(conn: sqlite3.Connection) -> None:
-    """Populate a realistic 14-day history for first-launch evaluation."""
-    now_iso = utc_now_iso()
-    pw_hash, salt = hash_password("demo1234")
-    cur = conn.execute(
-        "INSERT INTO users (email, name, password_hash, salt, created_at) VALUES (?, ?, ?, ?, ?)",
-        ("demo@aurafit.app", "Aarav Sharma", pw_hash, salt, now_iso),
-    )
-    user_id = cur.lastrowid
-
-    targets = calculate_targets(21, "male", 174, 72.4, "moderate", "lean_lose")
-
-    conn.execute(
-        """
-        INSERT INTO profiles (
-            user_id, age, gender, height_cm, weight_kg, target_weight_kg,
-            activity_level, goal, daily_calories, protein_g, carbs_g, fat_g,
-            water_ml_target, steps_target, onboarding_completed, preferences_json, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, '{}', ?)
-        """,
-        (
-            user_id,
-            21,
-            "male",
-            174,
-            72.4,
-            68.5,
-            "moderate",
-            "lean_lose",
-            targets["daily_calories"],
-            targets["protein_g"],
-            targets["carbs_g"],
-            targets["fat_g"],
-            targets["water_ml_target"],
-            9500,
-            now_iso,
-        ),
-    )
-
-    today = date.today()
-    sample_days = [
-        # (breakfast_idx, lunch_idx, dinner_idx, snack_idx, steps, active_kcal, avg_hr, sleep, workout_min, workout_type, water, weight)
-        (0, 5, 4, 8, 8420, 340, 76, 7.1, 35, "Strength", 2250, 73.6),
-        (1, 15, 2, 9, 10250, 460, 81, 7.6, 50, "Running", 2750, 73.5),
-        (13, 5, 3, 10, 7120, 275, 73, 6.8, 25, "Cycling", 2000, 73.4),
-        (0, 11, 19, 8, 9640, 410, 79, 7.4, 45, "HIIT", 2500, 73.2),
-        (16, 5, 4, 9, 11400, 520, 83, 7.8, 55, "Running", 2800, 73.1),
-        (1, 15, 2, 10, 6800, 250, 71, 6.5, 20, "Walking", 1800, 73.1),
-        (0, 5, 14, 8, 9100, 390, 77, 7.5, 40, "Strength", 2500, 72.9),
-        (18, 12, 5, 9, 10850, 485, 80, 7.7, 50, "Badminton", 2750, 72.8),
-        (0, 5, 4, 8, 8950, 370, 75, 7.2, 40, "Strength", 2400, 72.7),
-        (1, 15, 19, 10, 12100, 560, 84, 8.0, 60, "Running", 3000, 72.6),
-        (13, 5, 2, 8, 7900, 310, 74, 6.9, 30, "Yoga", 2250, 72.5),
-        (0, 11, 4, 9, 9850, 430, 78, 7.5, 45, "Strength", 2600, 72.5),
-        (16, 5, 3, 8, 10420, 465, 80, 7.6, 50, "Cycling", 2750, 72.4),
-        (0, 5, 4, 8, 7640, 325, 74, 7.4, 35, "Strength", 2000, 72.4),
-    ]
-
-    for offset, row in enumerate(sample_days):
-        d = (today - timedelta(days=len(sample_days) - 1 - offset)).isoformat()
-        b_i, l_i, d_i, s_i, steps, active_kcal, avg_hr, sleep, w_min, w_type, water, wt = row
-        meals = [
-            ("breakfast", CURATED_FOODS[b_i]),
-            ("breakfast", CURATED_FOODS[17]),  # Morning Black Coffee (Caffeine)
-            ("lunch", CURATED_FOODS[l_i]),
-            ("lunch", CURATED_FOODS[6]),  # Rice side
-            ("dinner", CURATED_FOODS[d_i]),
-            ("snack", CURATED_FOODS[s_i]),
-        ]
-        for idx, (meal_type, food) in enumerate(meals):
-            cols_sql = ", ".join(MICRONUTRIENT_COLUMNS)
-            placeholders = ", ".join("?" for _ in MICRONUTRIENT_COLUMNS)
-            conn.execute(
-                f"""
-                INSERT INTO food_logs (
-                    user_id, log_date, meal_type, food_name, serving,
-                    calories, protein_g, carbs_g, fat_g, fiber_g,
-                    {cols_sql},
-                    source, is_favorite, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, {placeholders}, ?, ?, ?, ?)
-                """,
-                (
-                    user_id,
-                    d,
-                    meal_type,
-                    food["name"],
-                    food["serving"],
-                    food["calories"],
-                    food["protein_g"],
-                    food["carbs_g"],
-                    food["fat_g"],
-                    food["fiber_g"],
-                    *[food.get(col, 0) for col in MICRONUTRIENT_COLUMNS],
-                    "curated",
-                    1 if idx in (0, 2) else 0,
-                    now_iso,
-                    now_iso,
-                ),
-            )
-
-        conn.execute(
-            """
-            INSERT INTO wearable_logs (
-                user_id, log_date, steps, active_calories, avg_hr, resting_hr,
-                sleep_hours, workout_minutes, workout_type, device_name, synced_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                user_id,
-                d,
-                steps,
-                active_kcal,
-                avg_hr,
-                57,
-                sleep,
-                w_min,
-                w_type,
-                "AuraWatch S3 (BLE)",
-                now_iso,
-            ),
-        )
-
-        conn.execute(
-            """
-            INSERT INTO daily_metrics (
-                user_id, log_date, water_ml, weight_kg, mood, notes, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                user_id,
-                d,
-                water,
-                wt,
-                "energized",
-                "Consistent training & hydration",
-                now_iso,
-            ),
-        )
-
-    sample_report = {
-        "wellness_score": 84,
-        "headline": "Strong Protein Consistency & Steady Caloric Deficit",
-        "summary": (
-            "Over the past 14 days your average intake stayed well-aligned with your lean-loss "
-            "target while smartwatch telemetry recorded an average of ~9,400 steps/day and 42 active "
-            "minutes per session. Your weight trend dropped smoothly by 1.2 kg without crash dieting."
-        ),
-        "macro_analysis": {
-            "calorie_balance": "Net deficit averages ~380 kcal/day after active smartwatch burn — ideal for sustainable fat loss.",
-            "protein_status": "Strong intake (~115–130g/day) supporting lean muscle retention during strength sessions.",
-            "carb_fat_split": "Balanced complex carbs around lunches and moderate healthy fats."
-        },
-        "wearable_insights": {
-            "activity": "9,400+ avg daily steps with 400+ avg active kcal burned puts you in the top consistency tier.",
-            "recovery": "Average sleep of 7.4 hours and resting HR of 57 bpm indicate healthy cardiovascular recovery."
-        },
-        "action_items": [
-            "Boost hydration by +350 ml on Running and HIIT days to match sweat loss.",
-            "Add 15g extra protein on lower-activity days (e.g., Greek yogurt or 2 egg whites).",
-            "Keep sleep consistently above 7.5h prior to morning strength sessions."
-        ],
-        "next_week_focus": "Maintain 9,500 daily steps and aim for 135g+ protein on all 7 days."
-    }
-
-    conn.execute(
-        """
-        INSERT INTO ai_reports (user_id, period_days, model_used, report_json, created_at)
-        VALUES (?, ?, ?, ?, ?)
-        """,
-        (
-            user_id,
-            14,
-            "AuraFit Smart Analyzer (Local)",
-            json.dumps(sample_report),
-            now_iso,
-        ),
-    )
-
-    # Seed sample gym workouts & PRs
-    gym_seeds = [
-        (today - timedelta(days=5), "Barbell Bench Press", "Chest", 4, 8, 60.0, 90),
-        (today - timedelta(days=3), "Barbell Squat", "Legs", 4, 8, 80.0, 120),
-        (today - timedelta(days=2), "Pull-Ups (Weighted)", "Back", 4, 10, 72.0, 90),
-        (today - timedelta(days=1), "Barbell Bench Press", "Chest", 4, 8, 65.0, 90),
-        (today, "Deadlift", "Back", 3, 5, 105.0, 150),
-        (today, "Overhead Dumbbell Press", "Shoulders", 3, 10, 35.0, 75),
-    ]
-    for d_val, ex, mg, sets, reps, wt, rest in gym_seeds:
-        vol = round(sets * reps * wt, 1)
-        est_1rm = round(wt * (1 + reps / 30.0), 1)
-        conn.execute(
-            """
-            INSERT INTO workout_logs (
-                user_id, log_date, exercise_name, muscle_group, sets, reps, weight_kg,
-                rest_sec, volume_kg, est_1rm_kg, notes, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?)
-            """,
-            (user_id, d_val.isoformat(), ex, mg, sets, reps, wt, rest, vol, est_1rm, now_iso),
-        )
-
-    # Seed body measurements progression
-    meas_seeds = [
-        (today - timedelta(days=12), 84.5, 98.0, 34.5, 95.0, 56.5, 37.5, 17.6),
-        (today - timedelta(days=6), 83.6, 98.2, 34.8, 94.4, 56.4, 37.5, 16.9),
-        (today, 82.8, 98.5, 35.1, 93.8, 56.6, 37.5, 16.2),
-    ]
-    for d_val, w_cm, ch, arm, hip, th, nk, bf in meas_seeds:
-        conn.execute(
-            """
-            INSERT INTO body_measurements (
-                user_id, log_date, waist_cm, chest_cm, arms_cm, hips_cm, thighs_cm, neck_cm, body_fat_pct, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (user_id, d_val.isoformat(), w_cm, ch, arm, hip, th, nk, bf, now_iso),
-        )
-
-    # Seed a saved Super-Seed Mix recipe (Chia + Pumpkin + Flax + Sunflower)
-    seed_ingredients = [
-        {"name": "Chia Seeds (1 tbsp / 15g)", "qty": 1.0, **next(f for f in CURATED_FOODS if f["barcode"] == "8901053")},
-        {"name": "Pumpkin Seeds / Kaddu Beej (1 tbsp / 15g)", "qty": 1.0, **next(f for f in CURATED_FOODS if f["barcode"] == "8901054")},
-        {"name": "Flax Seeds / Alsi (1 tbsp / 15g)", "qty": 1.0, **next(f for f in CURATED_FOODS if f["barcode"] == "8901055")},
-        {"name": "Sunflower Seeds (1 tbsp / 15g)", "qty": 1.0, **next(f for f in CURATED_FOODS if f["barcode"] == "8901056")},
-    ]
-    per_serv: dict[str, Any] = {
-        "calories": sum(i["calories"] for i in seed_ingredients),
-        "protein_g": round(sum(i["protein_g"] for i in seed_ingredients), 1),
-        "carbs_g": round(sum(i["carbs_g"] for i in seed_ingredients), 1),
-        "fat_g": round(sum(i["fat_g"] for i in seed_ingredients), 1),
-        "fiber_g": round(sum(i["fiber_g"] for i in seed_ingredients), 1),
-    }
-    for col in MICRONUTRIENT_COLUMNS:
-        per_serv[col] = round(sum(float(i.get(col) or 0) for i in seed_ingredients), 1)
-    conn.execute(
-        """
-        INSERT INTO saved_recipes (
-            user_id, recipe_name, servings, ingredients_json, per_serving_json, created_at, updated_at
-        ) VALUES (?, ?, 1, ?, ?, ?, ?)
-        """,
-        (
-            user_id,
-            "Daily 4-Seed Mix (Chia, Pumpkin, Flax, Sunflower)",
-            json.dumps([{"name": i["name"], "qty": 1.0, "calories": i["calories"], "protein_g": i["protein_g"]} for i in seed_ingredients]),
-            json.dumps(per_serv),
-            now_iso,
-            now_iso,
-        ),
-    )
     conn.commit()

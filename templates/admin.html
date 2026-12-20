@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AuraFit Admin Console — RBAC, Analytics &amp; Release Control</title>
+  <link rel="icon" type="image/svg+xml" href="/static/icons/icon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/css/style.css?v=18" />
+  <script src="/static/vendor/chart.umd.min.js" defer></script>
+  <script src="/static/js/admin.js?v=18" defer></script>
+</head>
+<body>
+  <!-- ADMIN SIGN-IN / RBAC GUARD -->
+  <main id="admin-auth-gate" class="auth-shell">
+    <section class="auth-card">
+      <div class="brand-lockup">
+        <span class="brand-mark" aria-hidden="true">A</span>
+        <div>
+          <h1>AuraFit Admin</h1>
+          <p class="muted">Server-Authorized Operations &amp; Security Console</p>
+        </div>
+      </div>
+
+      <p id="admin-gate-status" class="auth-intro">
+        Sign in with a Support, Admin, or Super Admin account to manage users, audit logs, releases, and announcements.
+      </p>
+
+      <div id="admin-denied-box" class="excess-alerts-box hidden">
+        <strong>403 Access Denied</strong>
+        <span id="admin-denied-reason" class="muted">Your current account lacks administrative permissions.</span>
+        <div class="btn-group" style="margin-top:0.5rem;">
+          <a href="/" class="btn btn-outline btn-xs">Return to User App</a>
+          <button type="button" id="admin-switch-acct-btn" class="btn btn-primary btn-xs">Sign In as Admin</button>
+        </div>
+      </div>
+
+      <form id="admin-login-form" class="stack-md">
+        <div class="field">
+          <label for="adm-email">Administrator Email</label>
+          <input id="adm-email" type="email" required autocomplete="email" placeholder="admin@domain.com" />
+        </div>
+        <div class="field">
+          <label for="adm-password">Password</label>
+          <input id="adm-password" type="password" required autocomplete="current-password" />
+        </div>
+        <div id="adm-mfa-wrap" class="field hidden">
+          <label for="adm-totp">Authenticator 6-Digit MFA Code</label>
+          <input id="adm-totp" type="text" inputmode="numeric" maxlength="6" placeholder="123456" />
+        </div>
+        <p id="adm-login-error" class="error-text hidden" role="alert"></p>
+        <button type="submit" class="btn btn-primary btn-full">Authenticate Admin Session</button>
+      </form>
+
+      <a href="/" class="btn btn-ghost btn-full btn-xs">&larr; Back to AuraFit Consumer App</a>
+    </section>
+  </main>
+
+  <!-- PROTECTED ADMIN SHELL -->
+  <div id="admin-shell" class="app-shell hidden">
+    <aside class="sidebar">
+      <div class="sidebar-top-group">
+        <div class="sidebar-header">
+          <div class="brand-lockup compact">
+            <span class="brand-mark" aria-hidden="true">A</span>
+            <div>
+              <span class="brand-name-text">Admin Console</span>
+            </div>
+          </div>
+          <span class="badge-pill" id="adm-role-badge">ADMIN</span>
+        </div>
+
+        <nav class="nav-list" aria-label="Admin Navigation">
+          <button type="button" class="nav-item active" data-adm-tab="overview">Overview &amp; Analytics</button>
+          <button type="button" class="nav-item" data-adm-tab="users">Users &amp; Activity</button>
+          <button type="button" class="nav-item" data-adm-tab="releases">App Updates &amp; Releases</button>
+          <button type="button" class="nav-item" data-adm-tab="announcements">Announcements</button>
+          <button type="button" class="nav-item" data-adm-tab="audit" id="adm-nav-audit">Audit Trail</button>
+          <button type="button" class="nav-item" data-adm-tab="system" id="adm-nav-system">Security &amp; Settings</button>
+        </nav>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="user-chip-btn" style="cursor:default;">
+          <span class="user-avatar" id="adm-avatar">A</span>
+          <div class="user-chip-meta">
+            <strong id="adm-user-name">Administrator</strong>
+            <span class="muted" id="adm-user-email"></span>
+          </div>
+        </div>
+        <div class="btn-group">
+          <a href="/" class="btn btn-outline btn-xs" style="flex:1;">User App</a>
+          <button type="button" id="adm-theme-btn" class="btn btn-ghost btn-xs">Theme</button>
+          <button type="button" id="adm-logout-btn" class="btn btn-ghost btn-xs">Sign Out</button>
+        </div>
+      </div>
+    </aside>
+
+    <div class="main-content">
+      <header class="topbar">
+        <div>
+          <h2 id="adm-page-title">Platform Overview &amp; Growth Analytics</h2>
+          <p class="muted" id="adm-page-sub">Live SQLite database telemetry, user activity &amp; RBAC audit control</p>
+        </div>
+        <button type="button" id="adm-refresh-all-btn" class="btn btn-outline btn-xs">Refresh Data</button>
+      </header>
+
+      <!-- TAB 1: OVERVIEW & ANALYTICS -->
+      <section id="adm-tab-overview" class="view-section active">
+        <div class="watch-kpis" id="adm-kpi-grid"></div>
+        <div class="charts-grid">
+          <article class="card chart-card">
+            <div class="card-head">
+              <h3>14-Day Growth &amp; Meal Logging Activity</h3>
+              <span class="muted">Actual database records</span>
+            </div>
+            <div class="chart-canvas-wrap"><canvas id="adm-growth-chart"></canvas></div>
+          </article>
+          <article class="card chart-card">
+            <div class="card-head">
+              <h3>Platform Feature Adoption</h3>
+              <span class="muted">Cumulative entries by module</span>
+            </div>
+            <div class="chart-canvas-wrap"><canvas id="adm-feature-chart"></canvas></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- TAB 2: USERS MANAGEMENT -->
+      <section id="adm-tab-users" class="view-section">
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h3>User Directory &amp; Access Controls</h3>
+              <p class="muted">Inspect user metrics, login history &amp; sessions — credentials are never exposed</p>
+            </div>
+            <span class="badge-pill num" id="adm-users-count">0 users</span>
+          </div>
+          <div class="filter-toolbar" style="grid-template-columns: 1.5fr 1fr 1fr; margin-bottom:0.85rem;">
+            <input id="adm-u-search" type="search" placeholder="Search by ID, name, or email..." />
+            <select id="adm-u-filter" aria-label="Filter users">
+              <option value="all">All Accounts</option>
+              <option value="permanent">Registered Only</option>
+              <option value="guest">Guests Only</option>
+              <option value="suspended">Suspended Only</option>
+              <option value="verified">Email Verified</option>
+              <option value="unverified">Unverified</option>
+              <option value="admin">Privileged Roles</option>
+            </select>
+            <select id="adm-u-sort" aria-label="Sort users">
+              <option value="newest">Sort: Newest Joined</option>
+              <option value="active">Sort: Recently Active</option>
+              <option value="meals">Sort: Most Meals Logged</option>
+              <option value="recipes">Sort: Most Recipes</option>
+            </select>
+          </div>
+          <div id="adm-users-table" class="stack-sm"></div>
+        </article>
+      </section>
+
+      <!-- TAB 3: RELEASES & APP UPDATES -->
+      <section id="adm-tab-releases" class="view-section">
+        <div class="settings-grid">
+          <article class="card">
+            <div class="card-head">
+              <h3>Publish New App Release</h3>
+              <span class="muted">Controls Play Store vs Direct APK update prompts</span>
+            </div>
+            <form id="adm-release-form" class="form-grid">
+              <div class="field"><label>Version Name *</label><input id="rel-ver" type="text" placeholder="e.g. 4.1.0" required /></div>
+              <div class="field"><label>Build / Version Code *</label><input id="rel-code" type="number" min="1" value="18" required /></div>
+              <div class="field">
+                <label>Platform</label>
+                <select id="rel-platform">
+                  <option value="android">Android</option>
+                  <option value="web">Web</option>
+                  <option value="desktop">Desktop</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Distribution Channel</label>
+                <select id="rel-channel">
+                  <option value="play_store">Google Play Store</option>
+                  <option value="direct_apk">Direct Signed APK</option>
+                  <option value="web">Web Release</option>
+                </select>
+              </div>
+              <div class="field span-2"><label>Release Title *</label><input id="rel-title" type="text" placeholder="e.g. Enhanced Security & Nutrition Release" required /></div>
+              <div class="field"><label>Min Supported Version</label><input id="rel-min-ver" type="text" value="3.0.0" /></div>
+              <div class="field"><label>Release / Download URL</label><input id="rel-url" type="url" placeholder="https://play.google.com/store/apps/details?id=com.aurafit.mobile" /></div>
+              <div class="field span-2"><label>SHA-256 Checksum (Direct APK)</label><input id="rel-sha" type="text" placeholder="Optional 64-char hex checksum" /></div>
+              <div class="field span-2"><label>Release Notes (What's New)</label><textarea id="rel-notes" rows="3" placeholder="- Improved food database..."></textarea></div>
+              <label class="toggle-row span-2"><span><strong>Mandatory Update</strong><span class="muted">Requires users to update immediately</span></span><input type="checkbox" class="toggle-input" id="rel-mandatory" /></label>
+              <label class="toggle-row span-2"><span><strong>Broadcast Release Announcement</strong><span class="muted">Notify users in-app automatically</span></span><input type="checkbox" class="toggle-input" id="rel-announce" checked /></label>
+              <div class="field span-2"><button type="submit" class="btn btn-primary">Publish Release</button></div>
+            </form>
+          </article>
+
+          <article class="card">
+            <div class="card-head">
+              <h3>Published Releases &amp; Adoption</h3>
+              <span class="muted">Checks / Installs tracked live</span>
+            </div>
+            <div id="adm-releases-list" class="stack-sm"></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- TAB 4: ANNOUNCEMENTS -->
+      <section id="adm-tab-announcements" class="view-section">
+        <div class="settings-grid">
+          <article class="card">
+            <div class="card-head">
+              <h3>Create Notification / Announcement</h3>
+              <span class="muted">Delivered to users' Notification Center</span>
+            </div>
+            <form id="adm-announce-form" class="form-grid">
+              <div class="field span-2"><label>Title *</label><input id="ann-title" type="text" required placeholder="e.g. Scheduled Sync Maintenance" /></div>
+              <div class="field">
+                <label>Category</label>
+                <select id="ann-cat">
+                  <option value="feature">Feature Update</option>
+                  <option value="release">Release Notice</option>
+                  <option value="maintenance">Maintenance</option>
+                  <option value="alert">Security Alert</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Target Audience</label>
+                <select id="ann-aud">
+                  <option value="all">All Users</option>
+                  <option value="users">Standard Users</option>
+                  <option value="android">Android Users</option>
+                  <option value="web">Web Users</option>
+                  <option value="admins">Admins Only</option>
+                </select>
+              </div>
+              <div class="field span-2"><label>Schedule UTC ISO (Optional — blank publishes now)</label><input id="ann-sched" type="text" placeholder="2026-12-25T10:00:00+00:00" /></div>
+              <div class="field span-2"><label>Message *</label><textarea id="ann-msg" rows="4" required placeholder="Write clear, helpful message..."></textarea></div>
+              <div class="field span-2"><button type="submit" class="btn btn-primary">Send Announcement</button></div>
+            </form>
+          </article>
+
+          <article class="card">
+            <div class="card-head">
+              <h3>Announcement History &amp; Read Receipts</h3>
+            </div>
+            <div id="adm-announcements-list" class="stack-sm"></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- TAB 5: AUDIT TRAIL -->
+      <section id="adm-tab-audit" class="view-section">
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h3>Immutable Administrative Audit Trail</h3>
+              <p class="muted">Records suspensions, role updates, password resets, releases, and system changes</p>
+            </div>
+          </div>
+          <div id="adm-audit-list" class="stack-sm"></div>
+        </article>
+      </section>
+
+      <!-- TAB 6: SYSTEM SETTINGS & ADMIN MFA -->
+      <section id="adm-tab-system" class="view-section">
+        <div class="settings-grid">
+          <article class="card">
+            <div class="card-head">
+              <h3>Platform Security &amp; Access Controls</h3>
+              <span class="badge-pill">Super Admin Only</span>
+            </div>
+            <form id="adm-sys-form" class="stack-md">
+              <label class="toggle-row">
+                <span><strong>Allow Temporary Guest Sessions</strong><span class="muted">Enable 24h try-before-signup guest access</span></span>
+                <input type="checkbox" class="toggle-input" id="sys-allow-guest" checked />
+              </label>
+              <div class="field"><label>Max Failed Login Attempts Before Lockout</label><input id="sys-max-fail" type="number" min="3" max="20" value="5" /></div>
+              <div class="field"><label>Account Lockout Duration (minutes)</label><input id="sys-lock-mins" type="number" min="1" max="120" value="10" /></div>
+              <div class="field"><label>Global Maintenance Banner (Blank = hidden)</label><input id="sys-maint-banner" type="text" placeholder="e.g. Scheduled maintenance tonight 23:00 UTC" /></div>
+              <button type="submit" class="btn btn-primary">Save Platform Settings</button>
+            </form>
+          </article>
+
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <h3>Administrator Two-Factor Authentication (TOTP MFA)</h3>
+                <p class="muted">Protect privileged accounts using Google Authenticator / Authy</p>
+              </div>
+              <span class="badge-pill" id="adm-mfa-status-pill">Checking...</span>
+            </div>
+            <div class="stack-md">
+              <button type="button" id="adm-mfa-setup-btn" class="btn btn-outline btn-sm">Generate New MFA Secret</button>
+              <div id="adm-mfa-setup-box" class="insight-box hidden">
+                <p><strong>Secret Key (Base32):</strong> <code id="adm-mfa-secret-code"></code></p>
+                <p class="muted" style="word-break:break-all;margin-top:0.35rem;" id="adm-mfa-uri"></p>
+                <div class="search-bar-row" style="grid-template-columns:1fr auto;margin-top:0.65rem;">
+                  <input id="adm-mfa-confirm-code" type="text" inputmode="numeric" maxlength="6" placeholder="Enter 6-digit code" />
+                  <button type="button" id="adm-mfa-enable-btn" class="btn btn-primary btn-sm">Activate MFA</button>
+                </div>
+              </div>
+              <div id="adm-mfa-disable-box" class="hidden">
+                <div class="search-bar-row" style="grid-template-columns:1fr auto;">
+                  <input id="adm-mfa-disable-pw" type="password" placeholder="Enter password to disable MFA" />
+                  <button type="button" id="adm-mfa-disable-btn" class="btn btn-outline btn-sm">Disable MFA</button>
+                </div>
+              </div>
+            </div>
+          </article>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- MODAL: USER DETAIL INSPECTOR -->
+  <div id="adm-user-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-wide">
+      <div class="card-head">
+        <div>
+          <h3 id="adm-ud-title">User Account</h3>
+          <p class="muted" id="adm-ud-sub"></p>
+        </div>
+        <button type="button" id="adm-ud-close" class="btn btn-ghost btn-xs">&times;</button>
+      </div>
+      <div id="adm-ud-body" class="stack-md"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+</body>
+</html>

@@ -2,16 +2,51 @@ plugins {
     id 'com.android.application'
 }
 
+def releaseKeystorePath = System.getenv("AURAFIT_KEYSTORE_PATH")
+def releaseKeystorePass = System.getenv("AURAFIT_KEYSTORE_PASS")
+def releaseKeyAlias = System.getenv("AURAFIT_KEY_ALIAS")
+def releaseKeyPass = System.getenv("AURAFIT_KEY_PASS")
+def hasUploadKeystore = releaseKeystorePath != null && !releaseKeystorePath.isEmpty() && file(releaseKeystorePath).exists()
+
 android {
     namespace 'com.aurafit.mobile'
     compileSdk 35
 
     defaultConfig {
         applicationId "com.aurafit.mobile"
-        minSdk 23
+        minSdk 24
         targetSdk 35
-        versionCode 16
-        versionName "3.0.0"
+        versionCode 17
+        versionName "4.0.0"
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    signingConfigs {
+        if (hasUploadKeystore) {
+            releaseUpload {
+                storeFile file(releaseKeystorePath)
+                storePassword releaseKeystorePass
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPass
+            }
+        }
+    }
+
+    flavorDimensions "distribution"
+    productFlavors {
+        playStore {
+            dimension "distribution"
+            buildConfigField "String", "DIST_CHANNEL", '"play_store"'
+            buildConfigField "boolean", "IS_PLAY_DISTRIBUTION", "true"
+        }
+        direct {
+            dimension "distribution"
+            buildConfigField "String", "DIST_CHANNEL", '"direct_apk"'
+            buildConfigField "boolean", "IS_PLAY_DISTRIBUTION", "false"
+        }
     }
 
     lint {
@@ -19,20 +54,23 @@ android {
         checkReleaseBuilds false
     }
 
-    splits {
-        abi {
-            enable true
-            reset()
-            include "armeabi-v7a", "arm64-v8a", "x86_64"
-            universalApk true
+    if (!gradle.startParameter.taskNames.any { it.toLowerCase().contains("bundle") }) {
+        splits {
+            abi {
+                enable true
+                reset()
+                include "armeabi-v7a", "arm64-v8a", "x86_64"
+                universalApk true
+            }
         }
     }
 
     buildTypes {
         release {
-            minifyEnabled false
-            // Signed with debug key for effortless direct testing; replace with upload keystore before Play Console upload
-            signingConfig signingConfigs.debug
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig hasUploadKeystore ? signingConfigs.releaseUpload : signingConfigs.debug
         }
         debug {
             applicationIdSuffix ".debug"
@@ -51,4 +89,5 @@ dependencies {
     implementation 'androidx.swiperefreshlayout:swiperefreshlayout:1.1.0'
     implementation 'androidx.core:core-splashscreen:1.0.1'
     implementation 'androidx.webkit:webkit:1.12.1'
+    playStoreImplementation 'com.google.android.play:app-update:2.1.0'
 }

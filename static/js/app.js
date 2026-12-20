@@ -1,13 +1,13 @@
-/* AuraFit v3.0 Frontend Controller — Linear/Health UI, Global Search, Recipe Builder, Settings & Sync */
+/* AuraFit v4.0 Frontend Controller — Personalized UI, Global Search, Recipe Builder, Security & Updates */
 
 (() => {
   const $ = (sel) => document.querySelector(sel);
   const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
   const TOKEN_KEY = "aurafit_session_token";
-  const PREFS_CACHE_KEY = "aurafit_preferences_v3";
-  const CLIENT_APP_VERSION = "3.0.0";
-  const CLIENT_APP_BUILD = 16;
+  const PREFS_CACHE_KEY = "aurafit_preferences_v4";
+  const CLIENT_APP_VERSION = "4.0.0";
+  const CLIENT_APP_BUILD = 17;
 
   const UNIT_GRAMS = {
     g: 1,
@@ -55,6 +55,10 @@
     savedRecipes: [],
     portionItem: null,
     portionLogId: null,
+    pendingMfaToken: "",
+    avatarData: "",
+    notifications: [],
+    unreadCount: 0,
   };
 
   const VIEW_META = {
@@ -63,8 +67,7 @@
     recipes: ["Recipe Builder", "Create multi-ingredient recipes with live unit & per-serving math"],
     watch: ["Fitness & Smartwatch", "Wearable telemetry, gym PRs, body measurements & challenges"],
     report: ["Reports & Grocery", "Deterministic analytics engine & tailored weekly prep plans"],
-    settings: ["Settings", "Appearance, interface toggles, metric/imperial units, goals & sync"],
-    admin: ["Admin Directory", "Registered user accounts, roles & active sessions"],
+    settings: ["Settings", "Appearance, interface toggles, units, profile security & sync"],
   };
 
   // -------------------------
@@ -230,12 +233,42 @@
 
   function setAuthMode(mode) {
     state.authMode = mode;
+    state.pendingMfaToken = "";
+    $("#auth-mfa-wrap")?.classList.add("hidden");
+    if ($("#auth-mfa-code")) $("#auth-mfa-code").value = "";
     $$("[data-auth-mode]").forEach((b) => b.classList.toggle("active", b.dataset.authMode === mode));
     $("#auth-name-wrap")?.classList.toggle("hidden", mode === "login");
     if ($("#auth-submit-btn")) {
       $("#auth-submit-btn").textContent = mode === "login" ? "Sign In to AuraFit" : "Create Free Account";
     }
     $("#auth-error")?.classList.add("hidden");
+  }
+
+  function applyAvatarToElement(el, name, avatarData) {
+    if (!el) return;
+    if (avatarData && String(avatarData).startsWith("data:image/")) {
+      el.innerHTML = `<img src="${escapeHtml(avatarData)}" alt="${escapeHtml(name || "User")}" />`;
+    } else {
+      el.textContent = (name || "User").charAt(0).toUpperCase();
+    }
+  }
+
+  function renderSecurityStatus(user) {
+    const verified = Boolean(user?.email_verified);
+    const mfaOn = Boolean(user?.mfa_enabled);
+    if ($("#sec-email-status")) {
+      $("#sec-email-status").textContent = user?.is_guest ? "Guest session (upgrade first)" : verified ? "Verified" : "Unverified";
+    }
+    if ($("#sec-verify-req-btn")) {
+      $("#sec-verify-req-btn").classList.toggle("hidden", verified || Boolean(user?.is_guest));
+    }
+    if ($("#sec-mfa-status")) {
+      $("#sec-mfa-status").textContent = user?.is_guest ? "Available after upgrade" : mfaOn ? "Enabled (TOTP)" : "Disabled";
+    }
+    if ($("#sec-mfa-toggle-btn")) {
+      $("#sec-mfa-toggle-btn").textContent = mfaOn ? "Disable 2FA" : "Setup 2FA";
+      $("#sec-mfa-toggle-btn").disabled = Boolean(user?.is_guest);
+    }
   }
 
   async function initSession() {
@@ -253,6 +286,7 @@
 
   function enterApp(user, profile) {
     state.user = user;
+    state.pendingMfaToken = "";
     $("#auth-view")?.classList.add("hidden");
     $("#app-shell")?.classList.remove("hidden");
     if (window.innerWidth <= 768) {
@@ -267,14 +301,18 @@
     }
 
     const name = user?.name || "User";
+    state.avatarData = profile?.avatar_data || "";
     if ($("#sidebar-user-name")) $("#sidebar-user-name").textContent = name;
-    if ($("#sidebar-user-avatar")) $("#sidebar-user-avatar").textContent = name.charAt(0).toUpperCase();
+    applyAvatarToElement($("#sidebar-user-avatar"), name, state.avatarData);
+    applyAvatarToElement($("#hero-avatar"), name, state.avatarData);
     $("#guest-upgrade-banner")?.classList.toggle("hidden", !user?.is_guest);
-    $("#nav-admin-btn")?.classList.toggle("hidden", !user?.is_admin || Boolean(user?.is_guest));
+    $("#nav-admin-link")?.classList.toggle("hidden", !user?.is_admin || Boolean(user?.is_guest));
+    renderSecurityStatus(user);
 
     if ($("#date-picker")) $("#date-picker").value = state.selectedDate;
     loadDashboard();
     loadRecipes();
+    loadNotifications();
     checkForAppUpdates(false);
 
     if (profile && profile.onboarding_completed === false) {
@@ -290,8 +328,20 @@
       e.preventDefault();
       const errEl = $("#auth-error");
       errEl?.classList.add("hidden");
-      const endpoint = state.authMode === "register" ? "/api/auth/register" : "/api/auth/login";
       try {
+        if (state.pendingMfaToken) {
+          const code = $("#auth-mfa-code")?.value.trim();
+          const res = await api("/api/auth/mfa/verify-login", {
+            method: "POST",
+            body: JSON.stringify({ mfa_session_token: state.pendingMfaToken, code }),
+          });
+          state.token = res.token;
+          localStorage.setItem(TOKEN_KEY, res.token);
+          enterApp(res.user, res.profile);
+          return;
+        }
+
+        const endpoint = state.authMode === "register" ? "/api/auth/register" : "/api/auth/login";
         const res = await api(endpoint, {
           method: "POST",
           body: JSON.stringify({
@@ -300,6 +350,13 @@
             password: $("#auth-password")?.value,
           }),
         });
+        if (res.mfa_required && res.mfa_session_token) {
+          state.pendingMfaToken = res.mfa_session_token;
+          $("#auth-mfa-wrap")?.classList.remove("hidden");
+          if ($("#auth-submit-btn")) $("#auth-submit-btn").textContent = "Verify 2FA & Sign In";
+          $("#auth-mfa-code")?.focus();
+          return;
+        }
         state.token = res.token;
         localStorage.setItem(TOKEN_KEY, res.token);
         enterApp(res.user, res.profile);
@@ -308,6 +365,37 @@
           errEl.textContent = err.message;
           errEl.classList.remove("hidden");
         }
+      }
+    });
+
+    $("#toggle-reset-panel-btn")?.addEventListener("click", () => {
+      $("#auth-reset-panel")?.classList.toggle("hidden");
+    });
+    $("#request-reset-btn")?.addEventListener("click", async () => {
+      const email = $("#reset-email-input")?.value.trim();
+      if (!email) return showToast("Enter your registered email first");
+      try {
+        const res = await api("/api/auth/request-reset", { method: "POST", body: JSON.stringify({ email }) });
+        const hintEl = $("#reset-token-hint");
+        if (hintEl) {
+          hintEl.textContent = res.reset_token ? `Reset token: ${res.reset_token}` : (res.message || "If registered, check your reset instructions.");
+          hintEl.classList.remove("hidden");
+        }
+        if (res.reset_token && $("#reset-token-input")) $("#reset-token-input").value = res.reset_token;
+        showToast(res.message || "Reset requested");
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+    $("#confirm-reset-btn")?.addEventListener("click", async () => {
+      const token = $("#reset-token-input")?.value.trim();
+      const new_password = $("#reset-newpw-input")?.value;
+      try {
+        const res = await api("/api/auth/confirm-reset", { method: "POST", body: JSON.stringify({ token, new_password }) });
+        showToast(res.message || "Password updated — sign in now");
+        $("#auth-reset-panel")?.classList.add("hidden");
+      } catch (err) {
+        showToast(err.message);
       }
     });
 
@@ -391,9 +479,8 @@
       loadReportHistory();
     } else if (view === "settings") {
       loadLanInfo();
+      renderSecurityStatus(state.user);
       checkForAppUpdates(false);
-    } else if (view === "admin") {
-      loadAdminUsers();
     }
   }
 
@@ -467,6 +554,17 @@
     if ($("#dash-hr")) $("#dash-hr").textContent = w.avg_hr ? `${w.avg_hr} bpm` : "-- bpm";
     if ($("#dash-sleep")) $("#dash-sleep").textContent = `${w.sleep_hours || 0}h`;
     if ($("#sidebar-user-goal")) $("#sidebar-user-goal").textContent = `${p.daily_calories} kcal · BMI ${p.bmi}`;
+
+    // Personalized Welcome Hero
+    const firstName = (state.user?.name || "User").split(" ")[0];
+    if ($("#hero-greeting-title")) $("#hero-greeting-title").textContent = `Welcome back, ${firstName}`;
+    if ($("#hero-greeting-meta")) {
+      const alg = p.allergies ? ` · Allergies flagged: ${p.allergies}` : "";
+      $("#hero-greeting-meta").textContent = `${String(p.dietary_preference || "omnivore").replace(/_/g, " ")} plan · ${p.daily_calories} kcal goal · ${remaining >= 0 ? `${remaining} left` : `${Math.abs(remaining)} over`}${alg}`;
+    }
+    state.avatarData = p.avatar_data || "";
+    applyAvatarToElement($("#hero-avatar"), state.user?.name || "User", state.avatarData);
+    applyAvatarToElement($("#sidebar-user-avatar"), state.user?.name || "User", state.avatarData);
 
     // Coach Tip
     const pGap = Math.max(0, Math.round(p.protein_g - (t.protein_g || 0)));
@@ -732,12 +830,16 @@
           const verBadge = state.prefs.show_verification_badges
             ? `<span class="ver-badge ${verType}">${escapeHtml(item.verification_label || (item.verified ? "Verified Curated" : "Open Food Facts"))}</span>`
             : "";
+          const algList = Array.isArray(item.allergen_warnings) && item.allergen_warnings.length
+            ? `<span class="allergy-badge">Allergen: ${escapeHtml(item.allergen_warnings.join(", "))}</span>`
+            : "";
           return `
             <div class="food-result-item">
               <div style="min-width:0;">
                 <div class="food-title-row">
                   <strong>${escapeHtml(item.name)}</strong>
                   ${verBadge}
+                  ${algList}
                 </div>
                 <div class="food-meta num">
                   ${escapeHtml(item.serving)} · <strong>${item.calories} kcal</strong> · P ${item.protein_g}g · C ${item.carbs_g}g · F ${item.fat_g}g · Fib ${item.fiber_g || 0}g · Sug ${item.sugar_g || 0}g
@@ -1844,6 +1946,17 @@
     if ($("#prof-carbs")) $("#prof-carbs").value = p.carbs_g;
     if ($("#prof-fat")) $("#prof-fat").value = p.fat_g;
     if ($("#prof-fasting-hours")) $("#prof-fasting-hours").value = p.fasting_goal_hours || 16;
+    if ($("#prof-diet")) $("#prof-diet").value = p.dietary_preference || "omnivore";
+    if ($("#prof-allergies")) $("#prof-allergies").value = p.allergies || "";
+    if ($("#prof-consent-analytics")) $("#prof-consent-analytics").checked = p.consent_analytics !== false;
+    if ($("#prof-consent-notifs")) $("#prof-consent-notifs").checked = p.consent_notifications !== false;
+
+    state.avatarData = p.avatar_data || "";
+    if ($("#prof-avatar-preview")) {
+      $("#prof-avatar-preview").src = state.avatarData;
+      $("#prof-avatar-preview").classList.toggle("hidden", !state.avatarData);
+    }
+    $("#prof-avatar-clear")?.classList.toggle("hidden", !state.avatarData);
 
     const devEl = $("#devices-list");
     if (devEl) {
@@ -1875,13 +1988,19 @@
           carbs_g: Number($("#prof-carbs")?.value || 240),
           fat_g: Number($("#prof-fat")?.value || 65),
           fasting_goal_hours: Number($("#prof-fasting-hours")?.value || 16),
+          dietary_preference: $("#prof-diet")?.value || "omnivore",
+          allergies: $("#prof-allergies")?.value.trim() || "",
+          avatar_data: state.avatarData || "",
+          consent_analytics: $("#prof-consent-analytics")?.checked !== false,
+          consent_notifications: $("#prof-consent-notifs")?.checked !== false,
           recalculate: recalc,
         }),
       });
       if ($("#prof-name")?.value.trim() && state.user) {
         state.user.name = $("#prof-name").value.trim();
         if ($("#sidebar-user-name")) $("#sidebar-user-name").textContent = state.user.name;
-        if ($("#sidebar-user-avatar")) $("#sidebar-user-avatar").textContent = state.user.name.charAt(0).toUpperCase();
+        applyAvatarToElement($("#sidebar-user-avatar"), state.user.name, state.avatarData);
+        applyAvatarToElement($("#hero-avatar"), state.user.name, state.avatarData);
       }
       showToast(recalc ? "Targets recalculated and saved" : "Custom macro targets saved");
       loadDashboard();
@@ -1953,6 +2072,8 @@
       if ($("#ob-height")) $("#ob-height").value = p.height_cm || 172;
       if ($("#ob-weight")) $("#ob-weight").value = p.weight_kg || 70;
       if ($("#ob-target-weight")) $("#ob-target-weight").value = p.target_weight_kg || 68;
+      if ($("#ob-diet")) $("#ob-diet").value = p.dietary_preference || "omnivore";
+      if ($("#ob-allergies")) $("#ob-allergies").value = p.allergies || "";
     }
     $$("[data-ob-goal]").forEach((b) => b.classList.toggle("active", b.dataset.obGoal === obGoal));
     obStep = 1;
@@ -1960,22 +2081,72 @@
     $("#onboarding-modal")?.classList.remove("hidden");
   }
 
+  async function loadNotifications() {
+    if (!state.token) return;
+    try {
+      const res = await api("/api/notifications");
+      state.notifications = res.notifications || [];
+      state.unreadCount = Number(res.unread_count || 0);
+      const maint = (res.maintenance_banner || "").trim();
+      if ($("#maintenance-banner") && $("#maintenance-banner-text")) {
+        $("#maintenance-banner-text").textContent = maint;
+        $("#maintenance-banner").classList.toggle("hidden", !maint);
+      }
+      if ($("#notif-unread-badge")) {
+        $("#notif-unread-badge").textContent = String(state.unreadCount);
+        $("#notif-unread-badge").classList.toggle("hidden", state.unreadCount === 0);
+      }
+      if ($("#notif-panel-count")) $("#notif-panel-count").textContent = `${state.unreadCount} unread`;
+      const list = $("#notif-list");
+      if (list) {
+        list.innerHTML = state.notifications.length
+          ? state.notifications.map((n) => `
+            <button type="button" class="notif-item ${n.is_read ? "" : "unread"}" data-notif-id="${n.id}">
+              <strong>${escapeHtml(n.title)} ${n.is_read ? "" : "•"}</strong>
+              <p>${escapeHtml(n.message || n.body || "")}</p>
+            </button>`).join("")
+          : `<p class="muted">No announcements right now.</p>`;
+        list.querySelectorAll("[data-notif-id]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const nid = Number(btn.dataset.notifId);
+            try { await api(`/api/notifications/${nid}/read`, { method: "POST" }); } catch {}
+            loadNotifications();
+          });
+        });
+      }
+    } catch {}
+  }
+
   let latestUpdate = null;
   async function checkForAppUpdates(manual = false) {
+    const isAndroid = Boolean(window.AuraFitNative);
+    const channel = window.AuraFitNative?.getDistributionChannel
+      ? window.AuraFitNative.getDistributionChannel()
+      : (isAndroid ? "direct_apk" : "web");
     const info = {
       version: window.AuraFitNative?.getAppVersion ? window.AuraFitNative.getAppVersion() : CLIENT_APP_VERSION,
       build: window.AuraFitNative?.getAppVersionCode ? Number(window.AuraFitNative.getAppVersionCode()) : CLIENT_APP_BUILD,
       abi: window.AuraFitNative?.getDeviceAbi ? window.AuraFitNative.getDeviceAbi() : "web",
+      platform: isAndroid ? "android" : "web",
+      channel,
     };
     if ($("#app-version-pill")) $("#app-version-pill").textContent = `v${info.version} (${info.abi})`;
     try {
-      const data = await api(`/api/app/update-check?current_version=${encodeURIComponent(info.version)}&current_build=${info.build}`);
+      const data = await api(
+        `/api/app/update-check?current_version=${encodeURIComponent(info.version)}&current_build=${info.build}&platform=${encodeURIComponent(info.platform)}&channel=${encodeURIComponent(info.channel)}`
+      );
       latestUpdate = data;
       if (data.update_available) {
-        if ($("#update-status-text")) $("#update-status-text").textContent = `Update v${data.latest_version} ready`;
+        if ($("#update-status-text")) $("#update-status-text").textContent = `Update v${data.latest_version} available`;
         $("#download-update-btn")?.classList.remove("hidden");
         $("#update-available-banner")?.classList.remove("hidden");
-        if ($("#banner-update-title")) $("#banner-update-title").textContent = `AuraFit v${data.latest_version} Available`;
+        if ($("#banner-update-title")) $("#banner-update-title").textContent = data.release_title || `AuraFit v${data.latest_version} Available`;
+        if ($("#banner-update-notes")) $("#banner-update-notes").textContent = (data.release_notes || "").split("\n")[0] || "Tap Update for improvements.";
+
+        const dismissKey = `aurafit_upd_dismiss_${data.latest_version}`;
+        if (manual || data.is_mandatory || !sessionStorage.getItem(dismissKey)) {
+          openUpdateModal(data);
+        }
         if (manual) showToast(`Update v${data.latest_version} available`);
       } else {
         if ($("#update-status-text")) $("#update-status-text").textContent = data.offline ? "Offline — check later." : `Up to date (v${info.version})`;
@@ -1986,26 +2157,45 @@
     } catch {}
   }
 
-  async function loadAdminUsers() {
-    if (!state.user?.is_admin || state.user?.is_guest) return;
-    const listEl = $("#admin-users-list");
-    if (!listEl) return;
-    try {
-      const q = $("#admin-search-input")?.value.trim() || "";
-      const flt = $("#admin-role-filter")?.value || "all";
-      const data = await api(`/api/admin/users?q=${encodeURIComponent(q)}&filter=${encodeURIComponent(flt)}`);
-      const st = data.stats || {};
-      if ($("#admin-total-users")) $("#admin-total-users").textContent = st.total_users ?? 0;
-      if ($("#admin-perm-users")) $("#admin-perm-users").textContent = st.permanent_users ?? 0;
-      if ($("#admin-guest-users")) $("#admin-guest-users").textContent = st.guest_users ?? 0;
-      if ($("#admin-active-sessions")) $("#admin-active-sessions").textContent = st.active_sessions ?? 0;
-      const users = data.users || [];
-      listEl.innerHTML = users.length
-        ? users.map((u) => `<div class="admin-user-card"><div class="admin-user-top"><div><strong>${escapeHtml(u.name)}</strong><div class="muted">${escapeHtml(u.email)}</div></div><span class="badge-pill">${u.is_admin ? "Admin" : u.is_guest ? "Guest" : "User"}</span></div><div class="admin-meta-row num"><span>BMI ${u.bmi}</span><span>Goal: ${escapeHtml(u.goal)} (${u.daily_calories} kcal)</span><span>Meals: ${u.food_count}</span><span>Workouts: ${u.workout_count}</span></div></div>`).join("")
-        : emptyStateHtml("No matching users", "Adjust the role filter or search keyword.");
-    } catch (err) {
-      listEl.innerHTML = `<p class="error-text">${escapeHtml(err.message)}</p>`;
+  function openUpdateModal(data) {
+    if (!data) return;
+    if ($("#upd-channel-pill")) $("#upd-channel-pill").textContent = data.channel === "play_store" ? "Google Play Update" : "AuraFit Update";
+    if ($("#upd-modal-title")) $("#upd-modal-title").textContent = data.release_title || `AuraFit v${data.latest_version} Available`;
+    if ($("#upd-cur-ver")) $("#upd-cur-ver").textContent = `v${data.current_version}`;
+    if ($("#upd-new-ver")) $("#upd-new-ver").textContent = `v${data.latest_version}`;
+    if ($("#upd-notes")) $("#upd-notes").textContent = data.release_notes || "Performance, security & UX improvements.";
+    const mand = Boolean(data.is_mandatory);
+    $("#upd-mandatory-pill")?.classList.toggle("hidden", !mand);
+    $("#upd-mandatory-msg")?.classList.toggle("hidden", !mand);
+    $("#upd-later-btn")?.classList.toggle("hidden", mand);
+    $("#update-modal")?.classList.remove("hidden");
+  }
+
+  function triggerSupportedUpdate() {
+    if (!latestUpdate) return;
+    api("/api/app/update-event", {
+      method: "POST",
+      body: JSON.stringify({
+        release_id: latestUpdate.release_id,
+        client_version: latestUpdate.current_version,
+        platform: latestUpdate.platform,
+        event_type: "started",
+      }),
+    }).catch(() => {});
+
+    if (latestUpdate.channel === "play_store" && window.AuraFitNative?.startPlayStoreUpdate) {
+      window.AuraFitNative.startPlayStoreUpdate(Boolean(latestUpdate.is_mandatory));
+      return;
     }
+    const assets = latestUpdate.assets || {};
+    const abi = window.AuraFitNative?.getDeviceAbi ? window.AuraFitNative.getDeviceAbi() : "";
+    const abiKey = abi.replace(/-/g, "_");
+    const url = assets[abiKey] || assets.universal || latestUpdate.release_url || "https://github.com/rokan27/aurafit/releases/latest";
+    if (window.AuraFitNative?.downloadAndInstallUpdate) {
+      window.AuraFitNative.downloadAndInstallUpdate(url, latestUpdate.sha256_checksum || "");
+      return;
+    }
+    window.open(url, "_blank", "noopener");
   }
 
   // -------------------------
@@ -2082,13 +2272,29 @@
       loadDashboard();
     });
 
-    // Quick tools dropdown
+    // Quick tools dropdown & Notification bell
     $("#quick-tools-trigger")?.addEventListener("click", (e) => {
       e.stopPropagation();
+      $("#notif-drawer")?.classList.add("hidden");
       $("#quick-tools-menu")?.classList.toggle("hidden");
     });
+    $("#notif-bell-btn")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      $("#quick-tools-menu")?.classList.add("hidden");
+      $("#notif-drawer")?.classList.toggle("hidden");
+    });
+    $$("[data-quick-meal]").forEach((b) => {
+      b.addEventListener("click", () => {
+        if ($("#meal-type-select")) $("#meal-type-select").value = b.dataset.quickMeal;
+        $("#food-search-input")?.focus();
+        $("#food-search-input")?.scrollIntoView({ behavior: "smooth", block: "center" });
+      });
+    });
     document.addEventListener("click", (e) => {
-      if (!e.target.closest(".dropdown-wrap")) $("#quick-tools-menu")?.classList.add("hidden");
+      if (!e.target.closest(".dropdown-wrap")) {
+        $("#quick-tools-menu")?.classList.add("hidden");
+        $("#notif-drawer")?.classList.add("hidden");
+      }
       if (!e.target.closest(".search-input-wrap")) $("#search-suggestions-box")?.classList.add("hidden");
     });
 
@@ -2488,6 +2694,115 @@
       handleSignOutLocal();
     });
 
+    // Profile Avatar upload (PNG/JPEG/WebP safe client crop -> DataURL)
+    $("#prof-avatar-input")?.addEventListener("change", (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      if (!["image/png", "image/jpeg", "image/webp"].includes(f.type)) {
+        return showToast("Use PNG, JPEG, or WebP images only");
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => {
+          const canvas = document.createElement("canvas");
+          const size = 160;
+          canvas.width = size;
+          canvas.height = size;
+          const ctx = canvas.getContext("2d");
+          const minSide = Math.min(img.width, img.height);
+          const sx = (img.width - minSide) / 2;
+          const sy = (img.height - minSide) / 2;
+          ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+          state.avatarData = canvas.toDataURL("image/jpeg", 0.82);
+          if ($("#prof-avatar-preview")) {
+            $("#prof-avatar-preview").src = state.avatarData;
+            $("#prof-avatar-preview").classList.remove("hidden");
+          }
+          $("#prof-avatar-clear")?.classList.remove("hidden");
+        };
+        img.src = String(reader.result || "");
+      };
+      reader.readAsDataURL(f);
+    });
+    $("#prof-avatar-clear")?.addEventListener("click", () => {
+      state.avatarData = "";
+      if ($("#prof-avatar-input")) $("#prof-avatar-input").value = "";
+      $("#prof-avatar-preview")?.classList.add("hidden");
+      $("#prof-avatar-clear")?.classList.add("hidden");
+    });
+
+    // Account Email Verification, 2FA (TOTP MFA) & Self-Service Deletion
+    $("#sec-verify-req-btn")?.addEventListener("click", async () => {
+      try {
+        const res = await api("/api/auth/verify-email/request", { method: "POST" });
+        $("#sec-verify-box")?.classList.remove("hidden");
+        if ($("#sec-verify-hint")) $("#sec-verify-hint").textContent = res.verification_token ? `Token: ${res.verification_token}` : res.message;
+        if (res.verification_token && $("#sec-verify-tok-input")) $("#sec-verify-tok-input").value = res.verification_token;
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+    $("#sec-verify-confirm-btn")?.addEventListener("click", async () => {
+      const token = $("#sec-verify-tok-input")?.value.trim();
+      try {
+        await api("/api/auth/verify-email/confirm", { method: "POST", body: JSON.stringify({ token }) });
+        if (state.user) state.user.email_verified = true;
+        $("#sec-verify-box")?.classList.add("hidden");
+        renderSecurityStatus(state.user);
+        showToast("Email verified!");
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+    $("#sec-mfa-toggle-btn")?.addEventListener("click", async () => {
+      if (state.user?.mfa_enabled) {
+        const pw = prompt("Enter your account password to disable Two-Factor Authentication:");
+        if (!pw) return;
+        try {
+          await api("/api/auth/mfa/disable", { method: "POST", body: JSON.stringify({ password: pw }) });
+          state.user.mfa_enabled = false;
+          renderSecurityStatus(state.user);
+          showToast("Two-Factor Authentication disabled");
+        } catch (err) {
+          showToast(err.message);
+        }
+        return;
+      }
+      try {
+        const res = await api("/api/auth/mfa/setup", { method: "POST" });
+        if ($("#sec-mfa-secret")) $("#sec-mfa-secret").textContent = res.secret;
+        $("#sec-mfa-box")?.classList.remove("hidden");
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+    $("#sec-mfa-enable-btn")?.addEventListener("click", async () => {
+      const code = $("#sec-mfa-code")?.value.trim();
+      try {
+        await api("/api/auth/mfa/enable", { method: "POST", body: JSON.stringify({ code }) });
+        if (state.user) state.user.mfa_enabled = true;
+        $("#sec-mfa-box")?.classList.add("hidden");
+        renderSecurityStatus(state.user);
+        showToast("2FA Authenticator enabled");
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+    $("#sec-delete-acct-btn")?.addEventListener("click", async () => {
+      const confirmTxt = prompt('Type "DELETE" in all caps to permanently erase your account and nutrition records:');
+      if (confirmTxt !== "DELETE") return;
+      const password = state.user?.is_guest ? "" : (prompt("Enter your current password to confirm deletion:") || "");
+      if (!state.user?.is_guest && !password) return;
+      try {
+        await api("/api/auth/account", { method: "DELETE", body: JSON.stringify({ confirm: "DELETE", password }) });
+        showToast("Account permanently deleted");
+        handleSignOutLocal();
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
     // Onboarding & Update Check
     $$("[data-ob-goal]").forEach((b) => {
       b.addEventListener("click", () => {
@@ -2509,6 +2824,8 @@
         body: JSON.stringify({
           goal: obGoal,
           activity_level: $("#ob-activity")?.value || "moderate",
+          dietary_preference: $("#ob-diet")?.value || "omnivore",
+          allergies: $("#ob-allergies")?.value.trim() || "",
           age: Number($("#ob-age")?.value || 21),
           gender: $("#ob-gender")?.value || "male",
           height_cm: Number($("#ob-height")?.value || 172),
@@ -2527,17 +2844,25 @@
     $("#rerun-onboarding-btn")?.addEventListener("click", () => openOnboardingModal(state.dashboard?.profile));
 
     $("#check-update-btn")?.addEventListener("click", () => checkForAppUpdates(true));
-    $("#download-update-btn")?.addEventListener("click", () => {
-      const assets = latestUpdate?.assets || {};
-      const url = assets.universal || latestUpdate?.release_url || "https://github.com/rokan27/aurafit/releases/latest";
-      window.open(url, "_blank", "noopener");
-    });
-    $("#banner-update-btn")?.addEventListener("click", () => $("#download-update-btn")?.click());
+    $("#download-update-btn")?.addEventListener("click", triggerSupportedUpdate);
+    $("#banner-update-btn")?.addEventListener("click", () => openUpdateModal(latestUpdate));
     $("#banner-update-dismiss")?.addEventListener("click", () => $("#update-available-banner")?.classList.add("hidden"));
-
-    $("#admin-refresh-btn")?.addEventListener("click", loadAdminUsers);
-    $("#admin-search-input")?.addEventListener("input", loadAdminUsers);
-    $("#admin-role-filter")?.addEventListener("change", loadAdminUsers);
+    $("#upd-now-btn")?.addEventListener("click", triggerSupportedUpdate);
+    $("#upd-later-btn")?.addEventListener("click", () => {
+      if (latestUpdate?.latest_version) {
+        sessionStorage.setItem(`aurafit_upd_dismiss_${latestUpdate.latest_version}`, "1");
+        api("/api/app/update-event", {
+          method: "POST",
+          body: JSON.stringify({
+            release_id: latestUpdate.release_id,
+            client_version: latestUpdate.current_version,
+            platform: latestUpdate.platform,
+            event_type: "dismissed",
+          }),
+        }).catch(() => {});
+      }
+      $("#update-modal")?.classList.add("hidden");
+    });
   }
 
   document.addEventListener("DOMContentLoaded", () => {

@@ -10,3 +10,8 @@ Thumbs.db
 mobile/android/app/src/main/assets/www/
 mobile/android/.gradle/
 mobile/android/app/build/
+*.jks
+*.keystore
+*.p12
+dist-apks/
+verification/

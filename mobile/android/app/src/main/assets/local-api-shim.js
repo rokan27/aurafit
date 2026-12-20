@@ -1,7 +1,7 @@
 (function () {
   if (location.protocol !== "file:") return;
 
-  const DB_KEY = "aurafit_offline_db_v3";
+  const DB_KEY = "aurafit_offline_db_v4";
   const UNIT_GRAMS = { g: 1, kg: 1000, ml: 1, l: 1000, oz: 28.3495, tbsp: 15, tsp: 5, cup: 200, katori: 150, glass: 250 };
   const DEFAULT_PREFS = {
     theme_mode: "system",
@@ -84,11 +84,12 @@
   }
 
   function loadStore() {
-    const raw = localStorage.getItem(DB_KEY) || localStorage.getItem("aurafit_offline_db_v2");
+    const raw = localStorage.getItem(DB_KEY) || localStorage.getItem("aurafit_offline_db_v3") || localStorage.getItem("aurafit_offline_db_v2");
     if (raw) {
       try {
         const parsed = JSON.parse(raw);
         if (!parsed.recent_searches) parsed.recent_searches = [];
+        if (!parsed.read_notifs) parsed.read_notifs = {};
         return parsed;
       } catch {}
     }
@@ -107,7 +108,8 @@
       challenges: [
         { id: 1, title: "10K Daily Steps Streak", metric: "steps", target_value: 70000, invite_code: "STEPS70K", joined: [] }
       ],
-      reports: []
+      reports: [],
+      read_notifs: {}
     };
     localStorage.setItem(DB_KEY, JSON.stringify(seed));
     return seed;
@@ -141,10 +143,22 @@
     const prefs = { ...DEFAULT_PREFS, ...(prof.preferences || {}) };
     return {
       ...prof,
+      dietary_preference: prof.dietary_preference || "omnivore",
+      allergies: prof.allergies || "",
+      avatar_data: prof.avatar_data || "",
+      consent_analytics: prof.consent_analytics !== false,
+      consent_notifications: prof.consent_notifications !== false,
       preferences: prefs,
       units: prefs.unit_system,
       ...calcBmi(prof.height_cm, prof.weight_kg),
     };
+  }
+
+  function matchAllergens(item, algCsv) {
+    const terms = String(algCsv || "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+    if (!terms.length) return [];
+    const hay = `${item.name || item.food_name || ""} ${item.ingredients || ""} ${item.food_group || ""} ${item.aliases || ""}`.toLowerCase();
+    return terms.filter((t) => hay.includes(t));
   }
 
   function calcIngredientScale(ing) {
@@ -282,7 +296,12 @@
       const userObj = { id, email, name: (body.name || "Athlete").trim().slice(0, 60), password: body.password, is_admin: isAdmin, is_guest: false, created_at: new Date().toISOString() };
       st.users.push(userObj);
       const t = calcTargets(22, "male", 172, 70, "moderate", "maintain");
-      st.profiles[id] = { user_id: id, age: 22, gender: "male", height_cm: 172, weight_kg: 70, target_weight_kg: 68, activity_level: "moderate", goal: "maintain", ...t, steps_target: 9000, fasting_start_iso: "", fasting_goal_hours: 16, onboarding_completed: false, preferences: { ...DEFAULT_PREFS } };
+      st.profiles[id] = {
+        user_id: id, age: 22, gender: "male", height_cm: 172, weight_kg: 70, target_weight_kg: 68,
+        activity_level: "moderate", goal: "maintain", ...t, steps_target: 9000, fasting_start_iso: "",
+        fasting_goal_hours: 16, onboarding_completed: false, dietary_preference: "omnivore", allergies: "",
+        avatar_data: "", consent_analytics: true, consent_notifications: true, preferences: { ...DEFAULT_PREFS },
+      };
       const token = "offline_" + id + "_" + Date.now();
       st.sessions[token] = { user_id: id, device_name: body.device_name || "Android Device", platform: "android", created_at: new Date().toISOString(), last_seen: new Date().toISOString() };
       saveStore(st);
@@ -295,7 +314,12 @@
       const userObj = { id, email: `guest_${randTag.toLowerCase()}@guest.aurafit.local`, name: `Guest ${randTag}`, password: "", is_admin: false, is_guest: true, created_at: new Date().toISOString() };
       st.users.push(userObj);
       const t = calcTargets(22, "male", 172, 70, "moderate", "maintain");
-      st.profiles[id] = { user_id: id, age: 22, gender: "male", height_cm: 172, weight_kg: 70, target_weight_kg: 68, activity_level: "moderate", goal: "maintain", ...t, steps_target: 9000, fasting_start_iso: "", fasting_goal_hours: 16, onboarding_completed: false, preferences: { ...DEFAULT_PREFS } };
+      st.profiles[id] = {
+        user_id: id, age: 22, gender: "male", height_cm: 172, weight_kg: 70, target_weight_kg: 68,
+        activity_level: "moderate", goal: "maintain", ...t, steps_target: 9000, fasting_start_iso: "",
+        fasting_goal_hours: 16, onboarding_completed: false, dietary_preference: "omnivore", allergies: "",
+        avatar_data: "", consent_analytics: true, consent_notifications: true, preferences: { ...DEFAULT_PREFS },
+      };
       const token = "guest_" + id + "_" + Date.now();
       st.sessions[token] = { user_id: id, device_name: body.device_name || "Android Guest", platform: "android", created_at: new Date().toISOString(), last_seen: new Date().toISOString() };
       saveStore(st);
@@ -313,6 +337,10 @@
       return jsonRes({ token, user: { id: u.id, email: u.email, name: u.name, is_admin: Boolean(u.is_admin), is_guest: Boolean(u.is_guest) }, profile: sanitizeProf(prof), onboarding_completed: prof.onboarding_completed !== false });
     }
 
+    if (path === "/api/auth/request-reset" || path === "/api/auth/confirm-reset") {
+      return jsonRes({ error: "Connect a sync server in Settings to reset cloud account passwords." }, 400);
+    }
+
     const auth = getUser(st, init.headers);
     if (!auth) return jsonRes({ error: "Authentication required" }, 401);
     const uid = auth.user.id;
@@ -321,7 +349,20 @@
 
     if (path === "/api/auth/me") {
       saveStore(st);
-      return jsonRes({ user: { id: uid, email: auth.user.email, name: auth.user.name, is_admin: Boolean(auth.user.is_admin), is_guest: Boolean(auth.user.is_guest) }, device: auth.sess, profile: sanitizeProf(prof), onboarding_completed: prof.onboarding_completed !== false });
+      return jsonRes({ user: { id: uid, email: auth.user.email, name: auth.user.name, is_admin: Boolean(auth.user.is_admin), is_guest: Boolean(auth.user.is_guest), email_verified: true, mfa_enabled: false }, device: auth.sess, profile: sanitizeProf(prof), onboarding_completed: prof.onboarding_completed !== false });
+    }
+    if (path === "/api/auth/account" && method === "DELETE") {
+      if (body.confirm !== "DELETE") return jsonRes({ error: 'Type "DELETE" to confirm deletion' }, 400);
+      st.users = st.users.filter((x) => x.id !== uid);
+      delete st.profiles[uid];
+      st.food_logs = st.food_logs.filter((x) => x.user_id !== uid);
+      st.recipes = st.recipes.filter((x) => x.user_id !== uid);
+      Object.keys(st.sessions).forEach((k) => { if (st.sessions[k].user_id === uid) delete st.sessions[k]; });
+      saveStore(st);
+      return jsonRes({ ok: true, deleted: true });
+    }
+    if (path.startsWith("/api/auth/mfa/") || path.startsWith("/api/auth/verify-email/")) {
+      return jsonRes({ error: "Email verification & server 2FA require an online Sync Server connection." }, 400);
     }
     if (path === "/api/auth/upgrade-guest" && method === "POST") {
       if (!auth.user.is_guest) return jsonRes({ error: "Account is already permanent" }, 400);
@@ -359,6 +400,11 @@
           activity_level: body.activity_level || prof.activity_level, goal: body.goal || prof.goal,
           steps_target: Number(body.steps_target ?? prof.steps_target),
           fasting_goal_hours: Number(body.fasting_goal_hours ?? prof.fasting_goal_hours ?? 16),
+          dietary_preference: body.dietary_preference || prof.dietary_preference || "omnivore",
+          allergies: body.allergies !== undefined ? String(body.allergies) : (prof.allergies || ""),
+          avatar_data: body.avatar_data !== undefined ? String(body.avatar_data) : (prof.avatar_data || ""),
+          consent_analytics: body.consent_analytics !== undefined ? Boolean(body.consent_analytics) : (prof.consent_analytics !== false),
+          consent_notifications: body.consent_notifications !== undefined ? Boolean(body.consent_notifications) : (prof.consent_notifications !== false),
           onboarding_completed: body.onboarding_completed === false ? prof.onboarding_completed : true,
         });
         if (body.preferences) prof.preferences = { ...DEFAULT_PREFS, ...prof.preferences, ...body.preferences };
@@ -442,7 +488,10 @@
         }
       }
 
-      let combined = localMatches.concat(remoteMatches);
+      let combined = localMatches.concat(remoteMatches).map((item) => ({
+        ...item,
+        allergen_warnings: matchAllergens(item, prof.allergies),
+      }));
       if (sortBy === "protein_desc") combined.sort((a, b) => Number(b.protein_g || 0) - Number(a.protein_g || 0));
       else if (sortBy === "calories_asc") combined.sort((a, b) => Number(a.calories || 0) - Number(b.calories || 0));
       else if (sortBy === "name_asc") combined.sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
@@ -656,18 +705,61 @@
       return jsonRes({ plan: { plan_title: "Offline Weekly Prep List", daily_targets_summary: `${prof.daily_calories} kcal · ${prof.protein_g}g P`, categories: [{ name: "Staples", items: ["Paneer / Tofu / Eggs", "Oats & Brown Rice", "Moong Dal & Fresh Veg", "Chia & Pumpkin Seeds"] }], meal_prep_ideas: ["Batch prepare dal and protein bowls"] } });
     }
 
+    if (path === "/api/sync/export") {
+      return jsonRes({
+        exported_at: new Date().toISOString(),
+        profile: sanitizeProf(prof),
+        food_logs: st.food_logs.filter((f) => f.user_id === uid),
+        recipes: st.recipes.filter((r) => r.user_id === uid),
+        metrics: st.metrics.filter((m) => m.user_id === uid),
+      });
+    }
+    if (path === "/api/notifications") {
+      const readMap = st.read_notifs?.[uid] || {};
+      const items = [
+        { id: 1, title: "Welcome to AuraFit v4.0", message: "Track macros, 23 micronutrients, custom unit recipes, and offline search seamlessly.", is_read: Boolean(readMap[1]) },
+      ];
+      return jsonRes({ notifications: items, unread_count: items.filter((x) => !x.is_read).length, maintenance_banner: "" });
+    }
+    if (path.startsWith("/api/notifications/") && path.endsWith("/read") && method === "POST") {
+      const nid = Number(path.split("/")[3]);
+      if (!st.read_notifs) st.read_notifs = {};
+      if (!st.read_notifs[uid]) st.read_notifs[uid] = {};
+      st.read_notifs[uid][nid] = true;
+      saveStore(st);
+      return jsonRes({ ok: true });
+    }
+    if (path === "/api/app/update-event") return jsonRes({ ok: true });
+
     if (path === "/api/app/update-check") {
-      const curVer = url.searchParams.get("current_version") || "3.0.0";
-      const curBuild = Number(url.searchParams.get("current_build") || 16);
+      const curVer = url.searchParams.get("current_version") || "4.0.0";
+      const curBuild = Number(url.searchParams.get("current_build") || 17);
+      const channel = url.searchParams.get("channel") || "direct_apk";
+      const platform = url.searchParams.get("platform") || "android";
+      if (channel === "play_store") {
+        return jsonRes({
+          channel, platform, current_version: curVer, current_build: curBuild,
+          latest_version: curVer, latest_build: curBuild, update_available: false,
+          is_mandatory: false, release_notes: "Updates for this build are delivered through Google Play.",
+          release_url: "https://play.google.com/store/apps/details?id=com.aurafit.mobile", assets: {},
+        });
+      }
       try {
         const relRes = await origFetch("https://api.github.com/repos/rokan27/aurafit/releases/latest");
         const rel = await relRes.json();
         let latestVer = curVer;
         const m = String(rel.tag_name || rel.name || "").match(/v?(\d+\.\d+\.\d+)/);
         if (m) latestVer = m[1];
-        return jsonRes({ current_version: curVer, current_build: curBuild, latest_version: latestVer, latest_build: curBuild, update_available: latestVer !== curVer, release_url: rel.html_url || "https://github.com/rokan27/aurafit/releases/latest", assets: {} });
+        return jsonRes({
+          channel, platform, current_version: curVer, current_build: curBuild,
+          latest_version: latestVer, latest_build: curBuild,
+          release_title: `AuraFit v${latestVer}`,
+          release_notes: rel.body || "Performance, security & recipe builder improvements.",
+          update_available: latestVer !== curVer, is_mandatory: false,
+          release_url: rel.html_url || "https://github.com/rokan27/aurafit/releases/latest", assets: {},
+        });
       } catch {
-        return jsonRes({ current_version: curVer, current_build: curBuild, latest_version: curVer, latest_build: curBuild, update_available: false, offline: true, assets: {} });
+        return jsonRes({ channel, platform, current_version: curVer, current_build: curBuild, latest_version: curVer, latest_build: curBuild, update_available: false, offline: true, assets: {} });
       }
     }
 

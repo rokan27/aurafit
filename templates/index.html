@@ -10,10 +10,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/css/style.css?v=17" />
+  <link rel="stylesheet" href="/static/css/style.css?v=18" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/js/charts.js?v=17" defer></script>
-  <script src="/static/js/app.js?v=17" defer></script>
+  <script src="/static/js/charts.js?v=18" defer></script>
+  <script src="/static/js/app.js?v=18" defer></script>
 </head>
 <body>
   <!-- AUTH VIEW -->
@@ -49,9 +49,30 @@
           <label for="auth-password">Password</label>
           <input id="auth-password" type="password" placeholder="Minimum 6 characters" required autocomplete="current-password" />
         </div>
+        <div id="auth-mfa-wrap" class="field hidden">
+          <label for="auth-mfa-code">Two-Factor Authenticator Code (6 digits)</label>
+          <input id="auth-mfa-code" type="text" inputmode="numeric" maxlength="6" placeholder="123456" />
+        </div>
         <p id="auth-error" class="error-text hidden" role="alert"></p>
         <button id="auth-submit-btn" type="submit" class="btn btn-primary btn-full">Sign In to AuraFit</button>
       </form>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <button type="button" id="toggle-reset-panel-btn" class="btn btn-ghost btn-xs">Forgot Password?</button>
+        <a href="/privacy" class="btn btn-ghost btn-xs">Privacy Policy</a>
+      </div>
+
+      <div id="auth-reset-panel" class="insight-box hidden stack-sm">
+        <strong>Reset Password</strong>
+        <div class="search-bar-row" style="grid-template-columns:1fr auto;">
+          <input id="reset-email-input" type="email" placeholder="Registered email address" />
+          <button type="button" id="request-reset-btn" class="btn btn-outline btn-xs">Get Token</button>
+        </div>
+        <p id="reset-token-hint" class="muted hidden" style="word-break:break-all;"></p>
+        <input id="reset-token-input" type="text" placeholder="Paste reset token" />
+        <input id="reset-newpw-input" type="password" minlength="6" placeholder="New password (min 6 chars)" />
+        <button type="button" id="confirm-reset-btn" class="btn btn-primary btn-xs">Set New Password</button>
+      </div>
 
       <div class="divider-or"><span>or</span></div>
 
@@ -118,10 +139,10 @@
             <span class="nav-label">Settings</span>
           </button>
 
-          <button type="button" id="nav-admin-btn" class="nav-item hidden" data-view="admin" title="Admin Users">
+          <a id="nav-admin-link" href="/admin" class="nav-item hidden" title="Open Protected Admin Console">
             <svg class="nav-ico" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-            <span class="nav-label">Admin Users</span>
-          </button>
+            <span class="nav-label">Admin Console &nearr;</span>
+          </a>
         </nav>
       </div>
 
@@ -174,8 +195,26 @@
           <button type="button" id="copy-yesterday-btn" class="btn btn-outline btn-xs" title="Copy yesterday's meals into today">
             Copy Yesterday
           </button>
+          <div class="dropdown-wrap">
+            <button type="button" id="notif-bell-btn" class="icon-btn" title="Notifications & Releases" aria-label="Notifications">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+              <span id="notif-unread-badge" class="notif-dot hidden">0</span>
+            </button>
+            <div id="notif-drawer" class="dropdown-menu notif-panel hidden" role="region" aria-label="Notification Center">
+              <div class="card-head" style="margin-bottom:0.4rem;">
+                <strong>Notifications &amp; Updates</strong>
+                <span class="muted num" id="notif-panel-count">0 unread</span>
+              </div>
+              <div id="notif-list" class="stack-sm"></div>
+            </div>
+          </div>
         </div>
       </header>
+
+      <!-- Global Maintenance Notice -->
+      <div id="maintenance-banner" class="excess-alerts-box hidden" style="margin-bottom:0;">
+        <strong id="maintenance-banner-text"></strong>
+      </div>
 
       <!-- Guest Upgrade Banner -->
       <div id="guest-upgrade-banner" class="guest-banner hidden">
@@ -200,6 +239,23 @@
 
       <!-- VIEW 1: DASHBOARD & FOOD DIARY -->
       <section id="view-today" class="view-section active">
+        <!-- Personalized Welcome Hero & Contextual Quick-Actions -->
+        <div id="hero-greeting-bar" class="hero-strip">
+          <div class="hero-identity">
+            <span class="user-avatar hero-avatar" id="hero-avatar">A</span>
+            <div>
+              <h3 id="hero-greeting-title">Welcome back</h3>
+              <p class="muted" id="hero-greeting-meta">Personalized nutrition plan active</p>
+            </div>
+          </div>
+          <div class="btn-group">
+            <button type="button" class="btn btn-outline btn-xs" data-quick-meal="breakfast">+ Breakfast</button>
+            <button type="button" class="btn btn-outline btn-xs" data-quick-meal="lunch">+ Lunch</button>
+            <button type="button" class="btn btn-outline btn-xs" data-quick-meal="dinner">+ Dinner</button>
+            <button type="button" class="btn btn-primary btn-xs" data-view="recipes">+ New Recipe</button>
+          </div>
+        </div>
+
         <!-- Calorie Equation Bar (Toggleable via Settings) -->
         <div id="calorie-equation-card" class="equation-bar num">
           <div class="eq-item"><span class="muted">Goal</span><strong id="eq-goal">2250</strong></div>
@@ -1213,7 +1269,7 @@
                 <button type="button" id="check-update-btn" class="btn btn-outline btn-xs">Check Updates</button>
                 <button type="button" id="download-update-btn" class="btn btn-primary btn-xs hidden">Install Update</button>
               </div>
-              <p class="muted" id="update-status-text" style="margin-top:0.5rem;">Version check ready <span id="app-version-pill" class="badge-pill">v3.0.0</span></p>
+              <p class="muted" id="update-status-text" style="margin-top:0.5rem;">Version check ready <span id="app-version-pill" class="badge-pill">v4.0.0</span></p>
               <div id="update-progress-wrap" class="progress-wrap hidden" style="margin-top:0.4rem;">
                 <div class="progress-track"><div id="update-progress-fill" class="progress-fill protein" style="width:0%"></div></div>
                 <span class="muted num" id="update-progress-label">0%</span>
@@ -1270,15 +1326,91 @@
                 <div class="field"><label>Protein Goal (g)</label><input id="prof-protein" type="number" min="20" /></div>
                 <div class="field"><label>Carbs Goal (g)</label><input id="prof-carbs" type="number" min="0" /></div>
                 <div class="field"><label>Fat Goal (g)</label><input id="prof-fat" type="number" min="10" /></div>
+                <div class="field">
+                  <label>Dietary Preference</label>
+                  <select id="prof-diet">
+                    <option value="omnivore">Omnivore (All Foods)</option>
+                    <option value="vegetarian">Vegetarian</option>
+                    <option value="eggetarian">Eggetarian</option>
+                    <option value="pescatarian">Pescatarian</option>
+                    <option value="vegan">Plant-Based / Vegan</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>Declared Food Allergies</label>
+                  <input id="prof-allergies" type="text" placeholder="e.g. peanuts, dairy, gluten" />
+                </div>
+                <div class="field span-2">
+                  <label>Profile Avatar Image</label>
+                  <div class="recipe-image-row">
+                    <label class="btn btn-outline btn-xs file-btn">
+                      Choose Photo
+                      <input id="prof-avatar-input" type="file" accept="image/png,image/jpeg,image/webp" hidden />
+                    </label>
+                    <button type="button" id="prof-avatar-clear" class="btn btn-ghost btn-xs hidden">Remove</button>
+                    <img id="prof-avatar-preview" class="recipe-thumb hidden" style="border-radius:50%;width:38px;height:38px;" alt="Avatar preview" />
+                  </div>
+                </div>
                 <div class="field span-2">
                   <label>Fasting Window Duration (hours)</label>
                   <input id="prof-fasting-hours" type="number" min="10" max="22" value="16" />
                 </div>
+                <label class="toggle-row span-2"><span><strong>Analytics Consent</strong><span class="muted">Allow aggregated anonymized usage metrics</span></span><input type="checkbox" class="toggle-input" id="prof-consent-analytics" checked /></label>
+                <label class="toggle-row span-2"><span><strong>Update &amp; Release Notifications</strong><span class="muted">Receive in-app update &amp; announcement alerts</span></span><input type="checkbox" class="toggle-input" id="prof-consent-notifs" checked /></label>
                 <div class="field span-2 btn-group">
                   <button type="submit" class="btn btn-primary" data-recalc="1">Save &amp; Recalculate Auto</button>
                   <button type="button" id="save-custom-macros-btn" class="btn btn-outline">Save Custom Numbers</button>
                 </div>
               </form>
+            </article>
+
+            <!-- Account Security, Email Verification, MFA & GDPR Account Deletion -->
+            <article class="card">
+              <div class="card-head">
+                <div>
+                  <h3>Account Security &amp; Privacy</h3>
+                  <p class="muted">Verification, 2FA protection &amp; permanent data deletion</p>
+                </div>
+                <a href="/privacy" class="btn btn-outline btn-xs">Privacy Policy</a>
+              </div>
+              <div class="settings-toggle-list">
+                <div class="setting-row">
+                  <div>
+                    <strong>Email Verification Status</strong>
+                    <div class="muted" id="sec-email-status">Unverified</div>
+                  </div>
+                  <button type="button" id="sec-verify-req-btn" class="btn btn-outline btn-xs">Verify Email</button>
+                </div>
+                <div id="sec-verify-box" class="insight-box hidden stack-sm">
+                  <p class="muted" id="sec-verify-hint"></p>
+                  <div class="search-bar-row" style="grid-template-columns:1fr auto;">
+                    <input id="sec-verify-tok-input" type="text" placeholder="Paste verification token" />
+                    <button type="button" id="sec-verify-confirm-btn" class="btn btn-primary btn-xs">Confirm</button>
+                  </div>
+                </div>
+
+                <div class="setting-row">
+                  <div>
+                    <strong>Two-Factor Authentication (TOTP MFA)</strong>
+                    <div class="muted" id="sec-mfa-status">Disabled</div>
+                  </div>
+                  <button type="button" id="sec-mfa-toggle-btn" class="btn btn-outline btn-xs">Setup 2FA</button>
+                </div>
+                <div id="sec-mfa-box" class="insight-box hidden stack-sm">
+                  <p><strong>Secret:</strong> <code id="sec-mfa-secret"></code></p>
+                  <div class="search-bar-row" style="grid-template-columns:1fr auto;">
+                    <input id="sec-mfa-code" type="text" inputmode="numeric" maxlength="6" placeholder="6-digit code" />
+                    <button type="button" id="sec-mfa-enable-btn" class="btn btn-primary btn-xs">Enable 2FA</button>
+                  </div>
+                </div>
+
+                <div class="divider"></div>
+                <div>
+                  <strong style="color:var(--danger);">Danger Zone — Delete Account</strong>
+                  <p class="muted">Permanently erase your account, meals, recipes, and wearable logs.</p>
+                  <button type="button" id="sec-delete-acct-btn" class="btn btn-outline btn-xs" style="color:var(--danger);margin-top:0.45rem;">Delete My Account Permanently</button>
+                </div>
+              </div>
             </article>
 
             <article class="card">
@@ -1311,35 +1443,6 @@
             </article>
           </div>
         </div>
-      </section>
-
-      <!-- VIEW 7: ADMIN DIRECTORY -->
-      <section id="view-admin" class="view-section">
-        <article class="card">
-          <div class="card-head">
-            <div>
-              <span class="eyebrow">Administration</span>
-              <h3>Registered Users &amp; Active Sessions</h3>
-            </div>
-            <button type="button" id="admin-refresh-btn" class="btn btn-outline btn-xs">Refresh</button>
-          </div>
-          <div class="watch-kpis" style="margin-bottom:1rem;">
-            <div class="kpi-tile"><span class="muted">Total Accounts</span><strong class="num" id="admin-total-users">0</strong></div>
-            <div class="kpi-tile"><span class="muted">Registered</span><strong class="num accent" id="admin-perm-users">0</strong></div>
-            <div class="kpi-tile"><span class="muted">Guest (24h)</span><strong class="num" id="admin-guest-users">0</strong></div>
-            <div class="kpi-tile"><span class="muted">Active Sessions</span><strong class="num" id="admin-active-sessions">0</strong></div>
-          </div>
-          <div class="search-bar-row" style="grid-template-columns:1fr auto;">
-            <input id="admin-search-input" type="search" placeholder="Filter by name or email..." />
-            <select id="admin-role-filter" aria-label="Role filter">
-              <option value="all">All Users</option>
-              <option value="permanent">Permanent Only</option>
-              <option value="guest">Guests Only</option>
-              <option value="admin">Admins Only</option>
-            </select>
-          </div>
-          <div id="admin-users-list" class="stack-sm" style="margin-top:0.85rem;"></div>
-        </article>
       </section>
     </div>
   </div>
@@ -1462,15 +1565,31 @@
           <button type="button" class="ob-goal-card" data-ob-goal="maintain"><strong>Maintain Weight</strong><span class="muted">Balanced maintenance</span></button>
           <button type="button" class="ob-goal-card" data-ob-goal="gain"><strong>Build Lean Muscle</strong><span class="muted">+300 kcal surplus</span></button>
         </div>
-        <div class="field">
-          <label for="ob-activity">Weekly Activity Level</label>
-          <select id="ob-activity">
-            <option value="sedentary">Sedentary (Desk / Little Exercise)</option>
-            <option value="light">Light (1-2 workouts/week)</option>
-            <option value="moderate" selected>Moderate (3-5 workouts/week)</option>
-            <option value="active">Active (6-7 days/week)</option>
-            <option value="athlete">Athlete (2x/day training)</option>
-          </select>
+        <div class="form-grid">
+          <div class="field">
+            <label for="ob-activity">Weekly Activity Level</label>
+            <select id="ob-activity">
+              <option value="sedentary">Sedentary (Desk / Little Exercise)</option>
+              <option value="light">Light (1-2 workouts/week)</option>
+              <option value="moderate" selected>Moderate (3-5 workouts/week)</option>
+              <option value="active">Active (6-7 days/week)</option>
+              <option value="athlete">Athlete (2x/day training)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="ob-diet">Dietary Preference</label>
+            <select id="ob-diet">
+              <option value="omnivore">Omnivore (All Foods)</option>
+              <option value="vegetarian">Vegetarian</option>
+              <option value="eggetarian">Eggetarian</option>
+              <option value="pescatarian">Pescatarian</option>
+              <option value="vegan">Vegan</option>
+            </select>
+          </div>
+          <div class="field span-2">
+            <label for="ob-allergies">Food Allergies (Optional, comma-separated)</label>
+            <input id="ob-allergies" type="text" placeholder="e.g. peanuts, dairy, shellfish" />
+          </div>
         </div>
       </div>
 
@@ -1537,6 +1656,34 @@
           <button type="submit" class="btn btn-primary btn-sm">Upgrade Account</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- MODAL: NEW UPDATE AVAILABLE (Play Store & Direct APK Channel Aware) -->
+  <div id="update-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="upd-modal-title">
+    <div class="modal-card">
+      <div class="card-head">
+        <div>
+          <span class="eyebrow" id="upd-channel-pill">App Update</span>
+          <h3 id="upd-modal-title">New Update Available</h3>
+        </div>
+        <span class="badge-pill danger hidden" id="upd-mandatory-pill">Required</span>
+      </div>
+      <div class="stack-md">
+        <div class="field-pair num">
+          <div class="mini-kpi"><span class="muted">Installed</span><strong id="upd-cur-ver">--</strong></div>
+          <div class="mini-kpi"><span class="muted">Latest</span><strong class="accent" id="upd-new-ver">--</strong></div>
+        </div>
+        <div class="insight-box">
+          <h4>What's New</h4>
+          <p id="upd-notes" style="white-space:pre-line;margin-top:0.35rem;"></p>
+        </div>
+        <p class="muted hidden" id="upd-mandatory-msg">This update includes required compatibility and security fixes. Please update to continue using AuraFit.</p>
+      </div>
+      <div class="modal-actions">
+        <button type="button" id="upd-later-btn" class="btn btn-outline btn-sm">Remind Me Later</button>
+        <button type="button" id="upd-now-btn" class="btn btn-primary btn-sm">Update Now</button>
+      </div>
     </div>
   </div>
 
