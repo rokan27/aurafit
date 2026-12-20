@@ -327,21 +327,24 @@
     if (path === "/api/foods/search") {
       const q = (url.searchParams.get("q") || "").trim().toLowerCase();
       const cuisine = (url.searchParams.get("cuisine") || "all").toLowerCase();
+      const region = (url.searchParams.get("region") || "all").toLowerCase();
       const foodGroup = (url.searchParams.get("food_group") || "all").toLowerCase();
       const sortBy = (url.searchParams.get("sort") || "indian_first").toLowerCase();
       const rem = Math.max(50, Number(url.searchParams.get("remaining_kcal") || 500));
 
       let localMatches = (window.AURAFIT_CURATED_FOODS || []).filter((f) => {
         if (cuisine !== "all" && (f.cuisine || "global") !== cuisine) return false;
+        if (region !== "all" && (f.region || "") !== region) return false;
         if (foodGroup !== "all" && (f.food_group || "mains") !== foodGroup) return false;
         const nm = (f.name || f.food_name || "").toLowerCase();
         const grp = (f.food_group || "").toLowerCase();
+        const reg = (f.region || "").replace(/_/g, " ").toLowerCase();
         const srv = (f.serving || "").toLowerCase();
-        return !q || nm.includes(q) || grp.includes(q) || srv.includes(q);
+        return !q || nm.includes(q) || grp.includes(q) || reg.includes(q) || srv.includes(q);
       }).map((f) => ({
         ...f,
         name: f.name || f.food_name,
-        source: f.cuisine === "indian" ? "indian_db" : "curated",
+        source: f.cuisine === "indian" ? (f.region ? f.region.replace(/_/g, " ") : "indian_db") : "curated",
       }));
 
       let remoteMatches = [];
@@ -451,7 +454,8 @@
       const d = body.log_date || todayIso(0);
       let m = st.metrics.find((x) => x.user_id === uid && x.log_date === d);
       if (!m) { m = { user_id: uid, log_date: d, water_ml: 0, weight_kg: prof.weight_kg, mood: "energized", notes: "" }; st.metrics.push(m); }
-      if (body.water_delta_ml) m.water_ml = Math.max(0, (m.water_ml || 0) + Number(body.water_delta_ml));
+      const waterDelta = Number(body.add_water_ml ?? body.water_delta_ml ?? 0);
+      if (waterDelta) m.water_ml = Math.max(0, (m.water_ml || 0) + waterDelta);
       if (body.water_ml != null) m.water_ml = Number(body.water_ml);
       if (body.weight_kg != null) { m.weight_kg = Number(body.weight_kg); prof.weight_kg = m.weight_kg; }
       saveStore(st);
@@ -673,8 +677,8 @@
     }
 
     if (path === "/api/app/update-check") {
-      const curVer = url.searchParams.get("current_version") || (window.AuraFitNative?.getAppVersion?.() || "2.2.0");
-      const curBuild = Number(url.searchParams.get("current_build") || (window.AuraFitNative?.getAppVersionCode?.() || 12));
+      const curVer = url.searchParams.get("current_version") || (window.AuraFitNative?.getAppVersion?.() || "2.3.0");
+      const curBuild = Number(url.searchParams.get("current_build") || (window.AuraFitNative?.getAppVersionCode?.() || 13));
       const parseVer = (v) => String(v || "0.0.0").split(".").map((n) => parseInt(n, 10) || 0);
       const isHigher = (a, b) => {
         const pa = parseVer(a), pb = parseVer(b);

@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/css/style.css?v=12" />
+  <link rel="stylesheet" href="/static/css/style.css?v=13" />
   <script>
     (function () {
       var saved = localStorage.getItem("aurafit_theme");
@@ -20,8 +20,8 @@
     })();
   </script>
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/js/charts.js?v=12" defer></script>
-  <script src="/static/js/app.js?v=12" defer></script>
+  <script src="/static/js/charts.js?v=13" defer></script>
+  <script src="/static/js/app.js?v=13" defer></script>
 </head>
 <body>
   <!-- Auth Overlay -->
@@ -88,19 +88,24 @@
 
         <nav class="nav-list" aria-label="Primary navigation">
           <button class="nav-item active" data-view="today">
-            <span class="nav-dot"></span> Today
+            <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+            Today
           </button>
           <button class="nav-item" data-view="nutrition">
-            <span class="nav-dot"></span> Nutrition
+            <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19V5M10 19V9M16 19V13M22 19H2"/></svg>
+            Nutrition
           </button>
           <button class="nav-item" data-view="watch">
-            <span class="nav-dot"></span> Fitness &amp; Watch
+            <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>
+            Fitness &amp; Watch
           </button>
           <button class="nav-item" data-view="report">
-            <span class="nav-dot"></span> AI Insights
+            <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg>
+            AI Insights
           </button>
           <button id="admin-nav-btn" class="nav-item hidden" data-view="admin">
-            <span class="nav-dot"></span> Admin Users
+            <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/></svg>
+            Admin Users
           </button>
         </nav>
       </div>
@@ -179,6 +184,15 @@
             <div class="card-head">
               <h3>Calorie Balance</h3>
               <span class="streak-pill" id="streak-badge">0d streak</span>
+            </div>
+            <div class="mfp-eq-strip num">
+              <div><strong id="eq-goal-kcal">2250</strong><span>Goal</span></div>
+              <span class="eq-op">&minus;</span>
+              <div><strong id="eq-food-kcal">0</strong><span>Food</span></div>
+              <span class="eq-op">+</span>
+              <div><strong id="eq-burn-kcal" class="accent">0</strong><span>Exercise</span></div>
+              <span class="eq-op">=</span>
+              <div><strong id="eq-rem-kcal">2250</strong><span>Remaining</span></div>
             </div>
             <div class="ring-layout">
               <div id="calorie-ring-container" class="ring-svg-wrap"></div>
@@ -390,7 +404,7 @@
             <div class="food-filter-bar">
               <select id="food-cuisine-filter" aria-label="Cuisine provider">
                 <option value="all">All Foods (Indian + Global)</option>
-                <option value="indian" selected>Indian Foods &amp; Brands</option>
+                <option value="indian" selected>Indian Regional &amp; Brands</option>
               </select>
               <select id="food-group-filter" aria-label="Food category">
                 <option value="all">All Categories</option>
@@ -409,6 +423,21 @@
                 <option value="calories_asc">Sort: Lowest Calories</option>
                 <option value="name_asc">Sort: A to Z</option>
               </select>
+            </div>
+
+            <div id="region-pills-bar" class="region-pills-bar" aria-label="Indian Regional Cuisine Filters">
+              <button type="button" class="region-pill active" data-region="all">All Regions</button>
+              <button type="button" class="region-pill" data-region="north_indian">North Indian</button>
+              <button type="button" class="region-pill" data-region="south_indian">South Indian</button>
+              <button type="button" class="region-pill" data-region="punjabi">Punjabi</button>
+              <button type="button" class="region-pill" data-region="maharashtrian">Maharashtrian</button>
+              <button type="button" class="region-pill" data-region="gujarati">Gujarati</button>
+              <button type="button" class="region-pill" data-region="bengali">Bengali</button>
+              <button type="button" class="region-pill" data-region="rajasthani">Rajasthani</button>
+              <button type="button" class="region-pill" data-region="east_indian">Bihar &amp; Odisha</button>
+              <button type="button" class="region-pill" data-region="street">Street &amp; Chaat</button>
+              <button type="button" class="region-pill" data-region="sweets">Sweets</button>
+              <button type="button" class="region-pill" data-region="packaged">Amul &amp; Brands</button>
             </div>
 
             <div id="custom-food-panel" class="custom-food-panel hidden">
@@ -1097,12 +1126,28 @@
       </section>
     </main>
 
-    <!-- Mobile / Android Bottom Tab Bar (4 tidy core tabs) -->
-    <nav class="mobile-nav" aria-label="Mobile navigation">
-      <button class="mobile-nav-item active" data-view="today">Today</button>
-      <button class="mobile-nav-item" data-view="nutrition">Nutrition</button>
-      <button class="mobile-nav-item" data-view="watch">Fitness</button>
-      <button class="mobile-nav-item" data-view="report">AI</button>
+    <!-- Mobile / Android Bottom Tab Bar (5 tidy icon tabs) -->
+    <nav class="mobile-nav mobile-nav-5" aria-label="Mobile navigation">
+      <button class="mobile-nav-item active" data-view="today">
+        <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+        <span>Today</span>
+      </button>
+      <button class="mobile-nav-item" data-view="nutrition">
+        <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19V5M10 19V9M16 19V13M22 19H2"/></svg>
+        <span>Nutrition</span>
+      </button>
+      <button class="mobile-nav-item" data-view="watch">
+        <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>
+        <span>Fitness</span>
+      </button>
+      <button class="mobile-nav-item" data-view="report">
+        <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg>
+        <span>AI</span>
+      </button>
+      <button class="mobile-nav-item" data-view="sync">
+        <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M4 20a8 8 0 0 1 16 0"/></svg>
+        <span>More</span>
+      </button>
     </nav>
   </div>
 

@@ -54,8 +54,8 @@ _AUTH_RATE_BUCKETS: dict[str, deque[float]] = defaultdict(deque)
 AUTH_RATE_WINDOW_SEC = 300
 AUTH_RATE_MAX_ATTEMPTS = 20
 SESSION_TTL_DAYS = 30
-APP_VERSION = "2.2.0"
-APP_BUILD = 12
+APP_VERSION = "2.3.0"
+APP_BUILD = 13
 GITHUB_RELEASE_API = "https://api.github.com/repos/rokan27/aurafit/releases/tags/mobile-latest"
 
 
@@ -1223,6 +1223,7 @@ def build_off_food_item(
 def search_foods() -> Any:
     query = (request.args.get("q") or "").strip()
     cuisine = (request.args.get("cuisine") or "all").strip().lower()
+    region = (request.args.get("region") or "all").strip().lower()
     food_group = (request.args.get("food_group") or "all").strip().lower()
     sort_by = (request.args.get("sort") or "indian_first").strip().lower()
     provider = (request.args.get("provider") or "in").strip().lower()
@@ -1232,11 +1233,19 @@ def search_foods() -> Any:
     for item in db.CURATED_FOODS:
         if cuisine != "all" and item.get("cuisine", "global") != cuisine:
             continue
+        if region != "all" and item.get("region", "") != region:
+            continue
         if food_group != "all" and item.get("food_group", "mains") != food_group:
             continue
-        if q_lower and q_lower not in item["name"].lower() and q_lower not in item.get("food_group", ""):
+        if (
+            q_lower
+            and q_lower not in item["name"].lower()
+            and q_lower not in item.get("food_group", "").lower()
+            and q_lower not in item.get("region", "").replace("_", " ").lower()
+        ):
             continue
-        local_matches.append({**item, "source": "indian_db" if item.get("cuisine") == "indian" else "curated"})
+        src_lbl = item.get("region", "indian").replace("_", " ") if item.get("cuisine") == "indian" else "curated"
+        local_matches.append({**item, "source": src_lbl})
 
     remote_matches: list[dict[str, Any]] = []
     if len(query) >= 2 and request.args.get("online", "1") == "1":

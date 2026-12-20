@@ -239,6 +239,10 @@ CURATED_FOODS: list[dict[str, Any]] = [
     {"name": "Dates / Khajoor (2 pcs / 20g)", "cuisine": "indian", "food_group": "fruits", "serving": "2 dates (20g)", "calories": 56, "protein_g": 0.4, "carbs_g": 15.0, "fat_g": 0.0, "fiber_g": 1.4, "vitamin_a_mcg": 1, "vitamin_c_mg": 0.0, "vitamin_d_mcg": 0.0, "vitamin_e_mg": 0.0, "vitamin_k_mcg": 0.5, "vitamin_b1_mg": 0.01, "vitamin_b2_mg": 0.01, "vitamin_b3_mg": 0.3, "vitamin_b6_mg": 0.05, "vitamin_b9_mcg": 3, "vitamin_b12_mcg": 0.0, "iron_mg": 0.2, "calcium_mg": 13, "magnesium_mg": 11, "zinc_mg": 0.1, "potassium_mg": 139, "phosphorus_mg": 12, "selenium_mcg": 0.4, "sodium_mg": 0, "sugar_g": 13.3, "caffeine_mg": 0, "cholesterol_mg": 0, "saturated_fat_g": 0.0, "barcode": "8901062"},
 ]
 
+from indian_foods_data import REGIONAL_INDIAN_FOODS
+
+CURATED_FOODS.extend(REGIONAL_INDIAN_FOODS)
+
 
 def init_db() -> None:
     """Create tables if needed and seed the demo account on first run."""

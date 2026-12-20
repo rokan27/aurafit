@@ -392,6 +392,10 @@
     $("#stat-burn-kcal").textContent = `+${activeBurn}`;
     $("#stat-net-kcal").textContent = netIntake;
     $("#streak-badge").textContent = `${streak_days}d streak`;
+    if ($("#eq-goal-kcal")) $("#eq-goal-kcal").textContent = profile.daily_calories;
+    if ($("#eq-food-kcal")) $("#eq-food-kcal").textContent = totals.calories;
+    if ($("#eq-burn-kcal")) $("#eq-burn-kcal").textContent = activeBurn;
+    if ($("#eq-rem-kcal")) $("#eq-rem-kcal").textContent = remaining;
 
     // Macros
     $("#fiber-label").textContent = `${totals.fiber_g}g fiber`;
@@ -794,26 +798,26 @@
   function renderMealGroups(foods) {
     $("#meal-count-label").textContent = `${foods.length} items`;
     const slots = ["breakfast", "lunch", "dinner", "snack"];
+    const slotLabels = { breakfast: "Breakfast", lunch: "Lunch", dinner: "Dinner", snack: "Snacks" };
     const container = $("#meal-groups-container");
-    if (!foods.length) {
-      container.innerHTML = `<p class="muted">No meals logged for ${state.selectedDate}. Search above or tap Copy Yesterday.</p>`;
-      return;
-    }
 
     container.innerHTML = slots
       .map((slot) => {
         const items = foods.filter((f) => f.meal_type === slot);
-        if (!items.length) return "";
         const subTotal = items.reduce((a, b) => a + b.calories, 0);
         return `
-          <div>
-            <div class="meal-group-title">
-              <span>${slot}</span>
+          <div class="meal-slot-card">
+            <div class="meal-slot-head">
+              <div>
+                <span class="meal-slot-title">${slotLabels[slot] || slot}</span>
+                <span class="muted num" style="margin-left:0.4rem;">${subTotal} kcal</span>
+              </div>
               <div class="btn-group">
-                <span class="num">${subTotal} kcal</span>
-                <button type="button" class="btn btn-ghost btn-xs" data-save-meal="${slot}" title="Save entire ${slot} as 1-tap preset">Save Meal</button>
+                ${items.length ? `<button type="button" class="btn btn-ghost btn-xs" data-save-meal="${slot}" title="Save entire ${slot} as 1-tap preset">Save Meal</button>` : ""}
+                <button type="button" class="btn btn-outline btn-xs" data-quick-meal="${slot}">+ Add</button>
               </div>
             </div>
+            ${items.length ? `
             <div class="stack-sm">
               ${items
                 .map(
@@ -831,11 +835,23 @@
                 </div>`
                 )
                 .join("")}
-            </div>
+            </div>` : `<div class="muted" style="font-size:0.78rem;">No ${slotLabels[slot].toLowerCase()} logged yet</div>`}
           </div>`;
       })
       .join("");
 
+    container.querySelectorAll("[data-quick-meal]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const slot = btn.dataset.quickMeal;
+        if ($("#meal-type-select")) $("#meal-type-select").value = slot;
+        const inp = $("#food-search-input");
+        if (inp) {
+          inp.scrollIntoView({ behavior: "smooth", block: "center" });
+          inp.focus();
+        }
+        showToast(`Ready to add to ${slotLabels[slot] || slot}`);
+      });
+    });
     container.querySelectorAll("[data-save-meal]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const slot = btn.dataset.saveMeal;
@@ -883,9 +899,12 @@
   // Food Search & Logging
   // -------------------------
 
+  let selectedRegion = "all";
+  let foodSearchDebounce = null;
+
   async function loadSearchFoods(query) {
     const wrap = $("#food-search-results");
-    wrap.innerHTML = `<p class="muted">Searching Indian &amp; global nutrition database...</p>`;
+    wrap.innerHTML = `<p class="muted">Searching Indian regional &amp; global foods...</p>`;
     const cuisine = $("#food-cuisine-filter")?.value || "indian";
     const group = $("#food-group-filter")?.value || "all";
     const sort = $("#food-sort-select")?.value || "indian_first";
@@ -896,6 +915,7 @@
       const params = new URLSearchParams({
         q: query,
         cuisine,
+        region: selectedRegion,
         food_group: group,
         sort,
         provider: "in",
@@ -2095,9 +2115,16 @@
     $("#food-search-btn").addEventListener("click", () =>
       loadSearchFoods($("#food-search-input").value.trim())
     );
+    $("#food-search-input").addEventListener("input", () => {
+      clearTimeout(foodSearchDebounce);
+      foodSearchDebounce = setTimeout(() => {
+        loadSearchFoods($("#food-search-input").value.trim());
+      }, 150);
+    });
     $("#food-search-input").addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
+        clearTimeout(foodSearchDebounce);
         loadSearchFoods($("#food-search-input").value.trim());
       }
     });
@@ -2106,6 +2133,16 @@
         loadSearchFoods($("#food-search-input").value.trim())
       )
     );
+    $$("[data-region]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        selectedRegion = btn.dataset.region || "all";
+        $$("[data-region]").forEach((b) => b.classList.toggle("active", b === btn));
+        if (selectedRegion !== "all" && $("#food-cuisine-filter")) {
+          $("#food-cuisine-filter").value = "indian";
+        }
+        loadSearchFoods($("#food-search-input").value.trim());
+      });
+    });
     $("#barcode-btn").addEventListener("click", openBarcodeScanner);
     $("#scan-cam-btn").addEventListener("click", openBarcodeScanner);
     $("#close-cam-btn").addEventListener("click", stopBarcodeScanner);
@@ -2655,8 +2692,8 @@
   // In-App Update Check & Auto Download
   // -------------------------
 
-  const CLIENT_APP_VERSION = "2.2.0";
-  const CLIENT_APP_BUILD = 12;
+  const CLIENT_APP_VERSION = "2.3.0";
+  const CLIENT_APP_BUILD = 13;
   let latestUpdateInfo = null;
 
   function getInstalledVersionInfo() {

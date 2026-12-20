@@ -1799,3 +1799,115 @@ html[data-theme="dark"] .badge-pill.danger {
   font-size: 0.78rem;
   color: var(--muted);
 }
+
+/* MyFitnessPal-style Seamless UI Polish & Regional Pills */
+.nav-svg {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+}
+
+.mobile-nav.mobile-nav-5 {
+  grid-template-columns: repeat(5, 1fr);
+}
+
+.mobile-nav-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.18rem;
+  font-size: 0.7rem;
+  padding: 0.42rem 0.15rem;
+}
+
+.mfp-eq-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem;
+  padding: 0.6rem 0.75rem;
+  border-radius: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  text-align: center;
+}
+
+.mfp-eq-strip > div {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.mfp-eq-strip strong {
+  font-size: 0.98rem;
+  line-height: 1.15;
+}
+
+.mfp-eq-strip span {
+  font-size: 0.68rem;
+  color: var(--muted);
+}
+
+.mfp-eq-strip .eq-op {
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.region-pills-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 2px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.region-pills-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.region-pill {
+  flex: 0 0 auto;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 0.32rem 0.72rem;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.region-pill.active,
+.region-pill:hover {
+  background: var(--text);
+  color: var(--bg);
+  border-color: transparent;
+}
+
+.meal-slot-card {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 0.7rem 0.8rem;
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.meal-slot-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.meal-slot-title {
+  font-weight: 700;
+  font-size: 0.88rem;
+  text-transform: capitalize;
+}
