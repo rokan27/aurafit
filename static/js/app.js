@@ -914,7 +914,7 @@
       <div class="food-result-item">
         <div>
           <strong>${escapeHtml(item.name || item.food_name)}</strong>
-          <div class="food-meta num">${escapeHtml(item.serving)} · ${item.calories} kcal · P ${item.protein_g}g · C ${item.carbs_g}g · F ${item.fat_g}g${item.caffeine_mg ? ` · Caf ${item.caffeine_mg}mg` : ""}${item.vitamin_c_mg ? ` · VitC ${item.vitamin_c_mg}mg` : ""} · <em>${escapeHtml(item.source || "curated")}</em></div>
+          <div class="food-meta num">${escapeHtml(item.serving)} · ${item.calories} kcal · P ${item.protein_g}g · C ${item.carbs_g}g · F ${item.fat_g}g${item.caffeine_mg ? ` · Caf ${item.caffeine_mg}mg` : ""}${item.vitamin_c_mg ? ` · VitC ${item.vitamin_c_mg}mg` : ""} · <em>${escapeHtml(item.source === "usda_fdc" ? "USDA Live" : item.source === "openfoodfacts_in" ? "OpenFoodFacts IN" : item.source === "openfoodfacts" ? "OpenFoodFacts" : (item.source || "curated"))}</em></div>
         </div>
         <button type="button" class="btn btn-outline btn-xs" data-add-idx="${idx}">+ Add</button>
       </div>`
@@ -2723,8 +2723,8 @@
   // In-App Update Check & Auto Download
   // -------------------------
 
-  const CLIENT_APP_VERSION = "2.4.0";
-  const CLIENT_APP_BUILD = 14;
+  const CLIENT_APP_VERSION = "2.5.0";
+  const CLIENT_APP_BUILD = 15;
   let latestUpdateInfo = null;
 
   function getInstalledVersionInfo() {

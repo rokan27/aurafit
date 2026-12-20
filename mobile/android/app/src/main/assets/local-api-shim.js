@@ -393,21 +393,55 @@
       }
 
       let remoteMatches = [];
-      if (q.length >= 2 && navigator.onLine !== false) {
+      const extQ = qTokens.length ? qTokens.join(" ") : q;
+      if (extQ.length >= 2 && navigator.onLine !== false) {
         const offHost = cuisine === "indian" ? "in.openfoodfacts.org" : "world.openfoodfacts.org";
-        try {
+        const fetchWithTimeout = (u, ms = 3500) => {
           const ctrl = new AbortController();
-          const tid = setTimeout(() => ctrl.abort(), 3500);
-          const offRes = await origFetch(
-            `https://${offHost}/cgi/search.pl?search_terms=${encodeURIComponent(q)}&search_simple=1&action=process&json=1&page_size=10&fields=product_name,brands,serving_size,quantity,nutriments,code`,
-            { signal: ctrl.signal }
-          );
-          clearTimeout(tid);
-          if (offRes.ok) {
-            const offJson = await offRes.json();
-            remoteMatches = (offJson.products || []).map((p) => buildOffProduct(p, offHost)).filter(Boolean);
-          }
-        } catch {}
+          const tid = setTimeout(() => ctrl.abort(), ms);
+          return origFetch(u, { signal: ctrl.signal }).finally(() => clearTimeout(tid));
+        };
+        const parseUsda = (f) => {
+          const desc = (f.description || "").trim();
+          if (!desc) return null;
+          const nm = {};
+          (f.foodNutrients || []).forEach((n) => { if (n.nutrientNumber && n.value != null) nm[String(n.nutrientNumber)] = Number(n.value); });
+          const kcal = Math.round(nm["208"] || nm["957"] || 0);
+          const prot = Math.round((nm["203"] || 0) * 10) / 10;
+          const carbs = Math.round((nm["205"] || 0) * 10) / 10;
+          const fat = Math.round((nm["204"] || 0) * 10) / 10;
+          if (kcal <= 0 && prot <= 0 && carbs <= 0 && fat <= 0) return null;
+          const brand = (f.brandOwner || "").trim();
+          const label = brand && !desc.toLowerCase().includes(brand.toLowerCase()) ? `${desc} (${brand})` : desc;
+          return {
+            name: label.slice(0, 80), serving: "100 g", cuisine: "global", food_group: "mains",
+            calories: kcal, protein_g: prot, carbs_g: carbs, fat_g: fat,
+            fiber_g: Math.round((nm["291"] || 0) * 10) / 10,
+            sugar_g: Math.round((nm["269"] || 0) * 10) / 10,
+            sodium_mg: Math.round(nm["307"] || 0),
+            calcium_mg: Math.round(nm["301"] || 0),
+            iron_mg: Math.round((nm["303"] || 0) * 10) / 10,
+            potassium_mg: Math.round(nm["306"] || 0),
+            vitamin_c_mg: Math.round((nm["401"] || 0) * 10) / 10,
+            source: "usda_fdc", _rel: 28
+          };
+        };
+        const [usdaRes, offRes] = await Promise.allSettled([
+          fetchWithTimeout(`https://api.nal.usda.gov/fdc/v1/foods/search?api_key=DEMO_KEY&query=${encodeURIComponent(extQ)}&pageSize=8`),
+          fetchWithTimeout(`https://${offHost}/cgi/search.pl?search_terms=${encodeURIComponent(extQ)}&search_simple=1&action=process&json=1&page_size=8&fields=product_name,brands,serving_size,quantity,nutriments,code`)
+        ]);
+        if (usdaRes.status === "fulfilled" && usdaRes.value.ok) {
+          try {
+            const uj = await usdaRes.value.json();
+            remoteMatches.push(...(uj.foods || []).map(parseUsda).filter(Boolean));
+          } catch {}
+        }
+        if (offRes.status === "fulfilled" && offRes.value.ok) {
+          try {
+            const oj = await offRes.value.json();
+            remoteMatches.push(...(oj.products || []).map((p) => buildOffProduct(p, offHost)).filter(Boolean));
+          } catch {}
+        }
       }
 
       let combined = localMatches.concat(remoteMatches);
@@ -728,8 +762,8 @@
     }
 
     if (path === "/api/app/update-check") {
-      const curVer = url.searchParams.get("current_version") || (window.AuraFitNative?.getAppVersion?.() || "2.4.0");
-      const curBuild = Number(url.searchParams.get("current_build") || (window.AuraFitNative?.getAppVersionCode?.() || 14));
+      const curVer = url.searchParams.get("current_version") || (window.AuraFitNative?.getAppVersion?.() || "2.5.0");
+      const curBuild = Number(url.searchParams.get("current_build") || (window.AuraFitNative?.getAppVersionCode?.() || 15));
       const parseVer = (v) => String(v || "0.0.0").split(".").map((n) => parseInt(n, 10) || 0);
       const isHigher = (a, b) => {
         const pa = parseVer(a), pb = parseVer(b);

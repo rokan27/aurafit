@@ -37,7 +37,7 @@ html[data-theme="dark"] {
 
 html, body {
   max-width: 100%;
-  overflow-x: hidden;
+  overflow-x: clip;
 }
 
 body {
@@ -293,9 +293,9 @@ input:focus, select:focus, textarea:focus {
 
 /* App Shell */
 .app-shell {
-  min-height: 100vh;
+  min-height: 100dvh;
   display: grid;
-  grid-template-columns: 240px 1fr;
+  grid-template-columns: 260px minmax(0, 1fr);
 }
 
 .sidebar {
@@ -307,7 +307,8 @@ input:focus, select:focus, textarea:focus {
   justify-content: space-between;
   position: sticky;
   top: 0;
-  height: 100vh;
+  height: 100dvh;
+  overflow-y: auto;
 }
 
 .sidebar-top {

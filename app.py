@@ -12,6 +12,7 @@ import re
 import secrets
 import socket
 from collections import defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from functools import wraps
@@ -55,8 +56,8 @@ _AUTH_RATE_BUCKETS: dict[str, deque[float]] = defaultdict(deque)
 AUTH_RATE_WINDOW_SEC = 300
 AUTH_RATE_MAX_ATTEMPTS = 20
 SESSION_TTL_DAYS = 30
-APP_VERSION = "2.4.0"
-APP_BUILD = 14
+APP_VERSION = "2.5.0"
+APP_BUILD = 15
 GITHUB_RELEASE_API = "https://api.github.com/repos/rokan27/aurafit/releases/tags/mobile-latest"
 
 
@@ -1302,6 +1303,127 @@ def score_food_match(item: dict[str, Any], q_tokens: list[str], raw_q: str) -> f
     return score
 
 
+def build_usda_food_item(f: dict[str, Any]) -> dict[str, Any] | None:
+    """Normalize a USDA FoodData Central food item around 100g/100ml."""
+    desc = str(f.get("description") or "").strip()
+    if not desc:
+        return None
+    brand = str(f.get("brandOwner") or f.get("brandName") or "").strip()
+    label = f"{desc.title()} ({brand})" if brand and brand.lower() not in desc.lower() else desc.title()
+
+    nmap: dict[str, float] = {}
+    for n in f.get("foodNutrients", []):
+        num = str(n.get("nutrientNumber") or "")
+        val = n.get("value")
+        if num and val is not None:
+            try:
+                nmap[num] = float(val)
+            except (TypeError, ValueError):
+                pass
+
+    kcal = int(round(nmap.get("208") or nmap.get("957") or nmap.get("958") or 0))
+    prot = round(nmap.get("203", 0.0), 1)
+    fat = round(nmap.get("204", 0.0), 1)
+    carbs = round(nmap.get("205", 0.0), 1)
+    if kcal <= 0 and prot <= 0 and carbs <= 0 and fat <= 0:
+        return None
+
+    hint = f"{label} {f.get('servingSizeUnit') or ''}".lower()
+    is_liq = bool(re.search(r"\b(?:ml|litre|liter|milk|lassi|chaas|juice|drink|coffee|chai|tea|soup|water)\b", hint))
+    unit = "ml" if is_liq else "g"
+
+    return {
+        "name": label[:80],
+        "cuisine": "indian" if any(k in hint for k in ("aloo", "paneer", "dal", "roti", "naan", "curry", "masala", "samosa", "dosa", "idli", "chana", "rajma", "biryani", "lassi")) else "global",
+        "food_group": "beverages" if is_liq else "mains",
+        "serving": f"100 {unit}",
+        "base_amount": 100,
+        "base_unit": unit,
+        "calories": kcal,
+        "protein_g": prot,
+        "carbs_g": carbs,
+        "fat_g": fat,
+        "fiber_g": round(nmap.get("291", 0.0), 1),
+        "vitamin_a_mcg": round(nmap.get("320", 0.0), 1),
+        "vitamin_c_mg": round(nmap.get("401", 0.0), 1),
+        "vitamin_d_mcg": round(nmap.get("328", 0.0), 1),
+        "vitamin_e_mg": round(nmap.get("323", 0.0), 1),
+        "vitamin_k_mcg": round(nmap.get("430", 0.0), 1),
+        "vitamin_b1_mg": round(nmap.get("404", 0.0), 2),
+        "vitamin_b2_mg": round(nmap.get("405", 0.0), 2),
+        "vitamin_b3_mg": round(nmap.get("406", 0.0), 1),
+        "vitamin_b6_mg": round(nmap.get("415", 0.0), 2),
+        "vitamin_b9_mcg": round(nmap.get("435") or nmap.get("417") or 0.0, 1),
+        "vitamin_b12_mcg": round(nmap.get("418", 0.0), 2),
+        "iron_mg": round(nmap.get("303", 0.0), 1),
+        "calcium_mg": round(nmap.get("301", 0.0), 1),
+        "magnesium_mg": round(nmap.get("304", 0.0), 1),
+        "zinc_mg": round(nmap.get("309", 0.0), 1),
+        "potassium_mg": round(nmap.get("306", 0.0), 1),
+        "phosphorus_mg": round(nmap.get("305", 0.0), 1),
+        "selenium_mcg": round(nmap.get("317", 0.0), 1),
+        "sodium_mg": round(nmap.get("307", 0.0), 1),
+        "sugar_g": round(nmap.get("269", 0.0), 1),
+        "caffeine_mg": round(nmap.get("262", 0.0), 1),
+        "cholesterol_mg": round(nmap.get("601", 0.0), 1),
+        "saturated_fat_g": round(nmap.get("606", 0.0), 1),
+        "barcode": "",
+        "source": "usda_fdc",
+        "_rel": 28.0,
+    }
+
+
+def fetch_usda_foods(query_text: str) -> list[dict[str, Any]]:
+    """Query official USDA FoodData Central public API (DEMO_KEY or USDA_API_KEY)."""
+    api_key = os.environ.get("USDA_API_KEY", "DEMO_KEY").strip() or "DEMO_KEY"
+    try:
+        resp = requests.get(
+            "https://api.nal.usda.gov/fdc/v1/foods/search",
+            params={"api_key": api_key, "query": query_text, "pageSize": 10},
+            timeout=3.8,
+            headers={"User-Agent": "AuraFit-BCA-Project/2.5"},
+        )
+        if not resp.ok:
+            return []
+        out: list[dict[str, Any]] = []
+        for f in resp.json().get("foods", []):
+            item = build_usda_food_item(f)
+            if item:
+                out.append(item)
+        return out
+    except requests.RequestException:
+        return []
+
+
+def fetch_off_foods(query_text: str, off_host: str) -> list[dict[str, Any]]:
+    """Query Open Food Facts India/World search API."""
+    try:
+        resp = requests.get(
+            f"https://{off_host}/cgi/search.pl",
+            params={
+                "search_terms": query_text,
+                "search_simple": 1,
+                "action": "process",
+                "json": 1,
+                "page_size": 8,
+                "fields": "product_name,brands,serving_size,quantity,nutriments,code",
+            },
+            timeout=3.5,
+            headers={"User-Agent": "AuraFit-BCA-Project/2.5"},
+        )
+        if not resp.ok:
+            return []
+        out: list[dict[str, Any]] = []
+        for p in resp.json().get("products", []):
+            item_obj = build_off_food_item(p, off_host)
+            if item_obj:
+                item_obj["_rel"] = 24.0
+                out.append(item_obj)
+        return out
+    except requests.RequestException:
+        return []
+
+
 @app.route("/api/foods/search", methods=["GET"])
 @require_auth
 def search_foods() -> Any:
@@ -1314,6 +1436,7 @@ def search_foods() -> Any:
 
     q_lower = query.lower()
     q_tokens = normalize_search_tokens(query)
+    ext_query = " ".join(q_tokens) if q_tokens else query
 
     def run_local_filter(allow_global_fallback: bool = False) -> list[dict[str, Any]]:
         matches: list[dict[str, Any]] = []
@@ -1336,29 +1459,13 @@ def search_foods() -> Any:
         local_matches = run_local_filter(True)
 
     remote_matches: list[dict[str, Any]] = []
-    if len(query) >= 2 and request.args.get("online", "1") == "1":
+    if len(ext_query) >= 2 and request.args.get("online", "1") == "1":
         off_host = "in.openfoodfacts.org" if provider == "in" or cuisine == "indian" else "world.openfoodfacts.org"
-        try:
-            resp = requests.get(
-                f"https://{off_host}/cgi/search.pl",
-                params={
-                    "search_terms": query,
-                    "search_simple": 1,
-                    "action": "process",
-                    "json": 1,
-                    "page_size": 10,
-                    "fields": "product_name,brands,serving_size,quantity,nutriments,code",
-                },
-                timeout=3.5,
-                headers={"User-Agent": "AuraFit-BCA-Project/1.0"},
-            )
-            if resp.ok:
-                for p in resp.json().get("products", []):
-                    item_obj = build_off_food_item(p, off_host)
-                    if item_obj:
-                        remote_matches.append(item_obj)
-        except requests.RequestException:
-            pass
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_usda = pool.submit(fetch_usda_foods, ext_query)
+            f_off = pool.submit(fetch_off_foods, ext_query, off_host)
+            remote_matches.extend(f_usda.result())
+            remote_matches.extend(f_off.result())
 
     combined = local_matches + remote_matches
     if sort_by == "fits_remaining":
@@ -1391,8 +1498,8 @@ def search_foods() -> Any:
 
     return jsonify(
         {
-            "results": combined[:24],
-            "source": "hybrid_in" if remote_matches else "curated",
+            "results": combined[:30],
+            "source": "hybrid_usda_off" if remote_matches else "curated",
         }
     )
 
