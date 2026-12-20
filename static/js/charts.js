@@ -17,7 +17,7 @@ const AuraCharts = (() => {
     };
   }
 
-  function renderCalorieRing(container, remaining, target, consumed, burned) {
+  function renderCalorieRing(container, remaining, target, consumed, burned, calMode = "remaining") {
     if (!container) return;
     const p = getPalette();
     const effectiveTarget = Math.max(1, target + burned);
@@ -27,9 +27,11 @@ const AuraCharts = (() => {
     const dash = circ * ratio;
     const over = remaining < 0;
     const strokeColor = over ? "#ef4444" : p.accent;
+    const centerVal = calMode === "consumed" ? consumed : Math.abs(remaining);
+    const centerSub = calMode === "consumed" ? "kcal eaten" : (over ? "kcal over" : "kcal left");
 
     container.innerHTML = `
-      <svg viewBox="0 0 140 140" width="146" height="146" role="img" aria-label="Calorie balance ring">
+      <svg viewBox="0 0 140 140" width="136" height="136" role="img" aria-label="Calorie balance ring">
         <circle cx="70" cy="70" r="${r}" fill="none" stroke="${p.track}" stroke-width="11" />
         <circle
           cx="70" cy="70" r="${r}"
@@ -41,10 +43,10 @@ const AuraCharts = (() => {
           transform="rotate(-90 70 70)"
         />
         <text x="70" y="65" text-anchor="middle" fill="${p.text}" font-size="22" font-weight="700">
-          ${Math.abs(remaining)}
+          ${centerVal}
         </text>
         <text x="70" y="84" text-anchor="middle" fill="${p.muted}" font-size="11" font-weight="600">
-          ${over ? "kcal over" : "kcal left"}
+          ${centerSub}
         </text>
       </svg>
     `;
@@ -105,15 +107,18 @@ const AuraCharts = (() => {
     destroyChart("weight");
     const weightCtx = document.getElementById("weight-chart");
     if (weightCtx) {
-      const targetLine = timeline.map(() => profile.target_weight_kg);
+      const isImp = profile?.units === "imperial" || profile?.preferences?.unit_system === "imperial";
+      const factor = isImp ? 2.20462 : 1;
+      const unitLbl = isImp ? "lb" : "kg";
+      const targetLine = timeline.map(() => Number((profile.target_weight_kg * factor).toFixed(1)));
       instances.weight = new Chart(weightCtx, {
         type: "line",
         data: {
           labels,
           datasets: [
             {
-              label: "Weight (kg)",
-              data: timeline.map((d) => d.weight_kg),
+              label: `Weight (${unitLbl})`,
+              data: timeline.map((d) => Number((d.weight_kg * factor).toFixed(1))),
               borderColor: p.accent,
               backgroundColor: "rgba(16, 185, 129, 0.14)",
               fill: true,
@@ -121,7 +126,7 @@ const AuraCharts = (() => {
               pointRadius: 3,
             },
             {
-              label: "Target (kg)",
+              label: `Target (${unitLbl})`,
               data: targetLine,
               borderColor: p.amber,
               borderDash: [5, 5],

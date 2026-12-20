@@ -239,9 +239,23 @@ CURATED_FOODS: list[dict[str, Any]] = [
     {"name": "Dates / Khajoor (2 pcs / 20g)", "cuisine": "indian", "food_group": "fruits", "serving": "2 dates (20g)", "calories": 56, "protein_g": 0.4, "carbs_g": 15.0, "fat_g": 0.0, "fiber_g": 1.4, "vitamin_a_mcg": 1, "vitamin_c_mg": 0.0, "vitamin_d_mcg": 0.0, "vitamin_e_mg": 0.0, "vitamin_k_mcg": 0.5, "vitamin_b1_mg": 0.01, "vitamin_b2_mg": 0.01, "vitamin_b3_mg": 0.3, "vitamin_b6_mg": 0.05, "vitamin_b9_mcg": 3, "vitamin_b12_mcg": 0.0, "iron_mg": 0.2, "calcium_mg": 13, "magnesium_mg": 11, "zinc_mg": 0.1, "potassium_mg": 139, "phosphorus_mg": 12, "selenium_mcg": 0.4, "sodium_mg": 0, "sugar_g": 13.3, "caffeine_mg": 0, "cholesterol_mg": 0, "saturated_fat_g": 0.0, "barcode": "8901062"},
 ]
 
+from global_foods_data import GLOBAL_INTERNATIONAL_FOODS, extract_serving_grams
 from indian_foods_data import REGIONAL_INDIAN_FOODS
 
 CURATED_FOODS.extend(REGIONAL_INDIAN_FOODS)
+_seen_food_names = {f["name"].strip().lower() for f in CURATED_FOODS}
+for _gf in GLOBAL_INTERNATIONAL_FOODS:
+    if _gf["name"].strip().lower() not in _seen_food_names:
+        CURATED_FOODS.append(_gf)
+        _seen_food_names.add(_gf["name"].strip().lower())
+
+for _item in CURATED_FOODS:
+    _item.setdefault("serving_grams", extract_serving_grams(_item.get("serving", "")))
+    _item.setdefault("verified", True)
+    _item.setdefault("verification", "verified_curated")
+    _item.setdefault("ingredients", "")
+    _item.setdefault("aliases", "")
+    _item.setdefault("region", _item.get("cuisine", "global"))
 
 
 def init_db() -> None:
@@ -284,11 +298,10 @@ def init_db() -> None:
                 fat_g INTEGER NOT NULL DEFAULT 68,
                 water_ml_target INTEGER NOT NULL DEFAULT 2500,
                 steps_target INTEGER NOT NULL DEFAULT 9000,
-                openrouter_api_key TEXT NOT NULL DEFAULT '',
-                openrouter_model TEXT NOT NULL DEFAULT 'meta-llama/llama-3.3-70b-instruct:free',
                 fasting_start_iso TEXT NOT NULL DEFAULT '',
                 fasting_goal_hours INTEGER NOT NULL DEFAULT 16,
                 onboarding_completed INTEGER NOT NULL DEFAULT 0,
+                preferences_json TEXT NOT NULL DEFAULT '{}',
                 updated_at TEXT NOT NULL
             );
 
@@ -398,11 +411,29 @@ def init_db() -> None:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                 recipe_name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                cuisine TEXT NOT NULL DEFAULT 'indian',
+                meal_type TEXT NOT NULL DEFAULT 'lunch',
+                prep_minutes INTEGER NOT NULL DEFAULT 10,
+                cook_minutes INTEGER NOT NULL DEFAULT 15,
                 servings INTEGER NOT NULL DEFAULT 1,
+                instructions TEXT NOT NULL DEFAULT '',
+                image_data TEXT NOT NULL DEFAULT '',
                 ingredients_json TEXT NOT NULL,
+                total_nutrition_json TEXT NOT NULL DEFAULT '{}',
                 per_serving_json TEXT NOT NULL,
+                times_logged INTEGER NOT NULL DEFAULT 0,
+                total_servings_logged REAL NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS recent_searches (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                query TEXT NOT NULL,
+                searched_at TEXT NOT NULL,
+                UNIQUE(user_id, query)
             );
 
             CREATE TABLE IF NOT EXISTS challenges (
@@ -454,6 +485,28 @@ def init_db() -> None:
             conn.execute("ALTER TABLE profiles ADD COLUMN fasting_goal_hours INTEGER NOT NULL DEFAULT 16")
         if "onboarding_completed" not in prof_cols:
             conn.execute("ALTER TABLE profiles ADD COLUMN onboarding_completed INTEGER NOT NULL DEFAULT 1")
+        if "preferences_json" not in prof_cols:
+            conn.execute("ALTER TABLE profiles ADD COLUMN preferences_json TEXT NOT NULL DEFAULT '{}'")
+
+        rec_cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(saved_recipes)").fetchall()
+        }
+        recipe_migrations = {
+            "description": "TEXT NOT NULL DEFAULT ''",
+            "cuisine": "TEXT NOT NULL DEFAULT 'indian'",
+            "meal_type": "TEXT NOT NULL DEFAULT 'lunch'",
+            "prep_minutes": "INTEGER NOT NULL DEFAULT 10",
+            "cook_minutes": "INTEGER NOT NULL DEFAULT 15",
+            "instructions": "TEXT NOT NULL DEFAULT ''",
+            "image_data": "TEXT NOT NULL DEFAULT ''",
+            "total_nutrition_json": "TEXT NOT NULL DEFAULT '{}'",
+            "times_logged": "INTEGER NOT NULL DEFAULT 0",
+            "total_servings_logged": "REAL NOT NULL DEFAULT 0",
+        }
+        for col_name, col_def in recipe_migrations.items():
+            if col_name not in rec_cols:
+                conn.execute(f"ALTER TABLE saved_recipes ADD COLUMN {col_name} {col_def}")
 
         # Remove legacy demo account so users create their own account or use Guest mode
         conn.execute("DELETE FROM users WHERE email = ?", ("demo@aurafit.app",))
@@ -550,19 +603,14 @@ def seed_demo_account(conn: sqlite3.Connection) -> None:
     user_id = cur.lastrowid
 
     targets = calculate_targets(21, "male", 174, 72.4, "moderate", "lean_lose")
-    env_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
-    env_model = os.environ.get(
-        "OPENROUTER_MODEL", "meta-llama/llama-3.3-70b-instruct:free"
-    ).strip()
 
     conn.execute(
         """
         INSERT INTO profiles (
             user_id, age, gender, height_cm, weight_kg, target_weight_kg,
             activity_level, goal, daily_calories, protein_g, carbs_g, fat_g,
-            water_ml_target, steps_target, openrouter_api_key, openrouter_model,
-            onboarding_completed, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+            water_ml_target, steps_target, onboarding_completed, preferences_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, '{}', ?)
         """,
         (
             user_id,
@@ -579,8 +627,6 @@ def seed_demo_account(conn: sqlite3.Connection) -> None:
             targets["fat_g"],
             targets["water_ml_target"],
             9500,
-            env_key,
-            env_model,
             now_iso,
         ),
     )

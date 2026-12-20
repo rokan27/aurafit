@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from global_foods_data import extract_serving_grams
+
 
 def _dish(
     name: str,
@@ -29,6 +31,8 @@ def _dish(
     sat: float = 1.8,
     caf: float = 0,
     barcode: str = "",
+    ingredients: str = "",
+    aliases: str = "",
 ) -> dict[str, Any]:
     return {
         "name": name,
@@ -36,6 +40,7 @@ def _dish(
         "region": region,
         "food_group": food_group,
         "serving": serving,
+        "serving_grams": extract_serving_grams(serving),
         "calories": kcal,
         "protein_g": p,
         "carbs_g": c,
@@ -65,6 +70,10 @@ def _dish(
         "cholesterol_mg": chol,
         "saturated_fat_g": sat,
         "barcode": barcode,
+        "ingredients": ingredients,
+        "aliases": aliases,
+        "verified": True,
+        "verification": "verified_curated",
     }
 
 
@@ -248,4 +257,17 @@ REGIONAL_INDIAN_FOODS: list[dict[str, Any]] = [
     _dish("Chana Palak", "north_indian", "mains", "1 katori (200g)", 215, 10.2, 27.0, 7.0, 7.6, sod=480, vit_a=310, iron=4.2),
     _dish("Tawa Pomfret / Surmai Fish Fry", "maharashtrian", "protein", "150g fillet", 265, 28.0, 5.5, 14.0, 0.5, sod=490, vit_b12=2.8, vit_d_mcg=4.2, chol=76),
     _dish("Aamras (Mango Pulp, 1 katori)", "gujarati", "sweets", "120g", 135, 1.0, 32.0, 0.4, 1.8, sod=5, sug=28.0, vit_a=125, vit_c=38),
+    _dish("Spiced Buttermilk (Chaas / Mattha)", "gujarati", "beverages", "1 glass (250ml)", 52, 2.4, 4.2, 2.6, 0.0, sod=290, sug=3.8, calc=105, vit_b12=0.35, ingredients="curd dahi water roasted cumin salt mint", aliases="buttermilk chaas taak mattha"),
+    _dish("Plain Sweet Lassi (1 Glass)", "punjabi", "beverages", "1 glass (250ml)", 215, 6.8, 32.0, 6.5, 0.0, sod=75, sug=28.0, calc=220, vit_b12=0.6, ingredients="curd dahi sugar cardamom", aliases="sweet lassi punjabi lassi"),
+    _dish("Khaman Dhokla (Steamed, 4 pcs)", "gujarati", "breakfast", "4 pcs (140g)", 215, 8.2, 34.0, 5.4, 3.6, sod=490, sug=4.5, iron=2.1, ingredients="besan chickpea flour mustard seeds curry leaves eno", aliases="dhokla khaman"),
+    _dish("Methi Thepla (2 pcs)", "gujarati", "breakfast", "2 pcs (90g)", 245, 6.6, 36.0, 8.2, 4.2, sod=360, iron=2.4, vit_a=140, ingredients="whole wheat flour fenugreek leaves methi curd oil", aliases="thepla methi"),
+    _dish("Dal Tadka (Yellow Toor Lentils)", "north_indian", "mains", "1 bowl (200g)", 210, 10.6, 28.0, 6.2, 6.2, sod=460, iron=3.0, pot=410, ingredients="toor dal ghee jeera cumin garlic onion tomato", aliases="dal tadka yellow dal"),
+    _dish("Whole Wheat Chapati (2 pcs)", "north_indian", "mains", "2 chapatis (70g)", 170, 6.0, 35.0, 1.0, 4.8, sod=160, iron=2.4, ingredients="whole wheat flour atta water", aliases="chapati chapathi roti phulka"),
+    _dish("Palak Paneer (Home-Style)", "north_indian", "mains", "1 bowl (220g)", 285, 15.8, 11.5, 19.5, 4.8, sod=540, vit_a=520, calc=380, iron=4.2, ingredients="spinach palak paneer garlic onion tomato cream", aliases="palak panner spinach cottage cheese"),
+    _dish("Moong Dal Khichdi (With Veg)", "north_indian", "mains", "1 bowl (250g)", 275, 10.5, 44.0, 6.0, 5.4, sod=440, iron=2.6, ingredients="moong dal rice ghee turmeric vegetables", aliases="khichdi khichadi dal khichdi"),
+    _dish("Aloo Paratha (1 pc with Curd)", "punjabi", "breakfast", "1 paratha (150g)", 335, 7.8, 48.0, 12.2, 4.5, sod=450, vit_c=12, sat=4.8, ingredients="whole wheat atta boiled potato spices butter", aliases="alu paratha aloo parantha"),
+    _dish("Idli with Sambar (3 pcs)", "south_indian", "breakfast", "3 idlis + 150g sambar", 285, 9.8, 52.0, 3.2, 4.8, sod=540, iron=2.2, vit_c=16, ingredients="steamed rice urad dal batter lentil drumstick sambar", aliases="idli sambar"),
+    _dish("Rava Upma (Veggie Semolina)", "south_indian", "breakfast", "1 bowl (200g)", 245, 6.2, 39.0, 7.2, 3.2, sod=430, iron=1.6, ingredients="suji semolina rava mustard seeds curry leaves onion peas", aliases="upma suji upma"),
+    _dish("Chole Masala (Kabuli Chana Curry)", "punjabi", "mains", "1 bowl (200g)", 240, 10.8, 33.0, 7.2, 8.6, sod=540, iron=3.6, pot=420, ingredients="chickpeas kabuli chana onion tomato tea spices", aliases="chhole chana masala"),
+    _dish("Masala Dosa (Crisp Crepe + Potato)", "south_indian", "breakfast", "1 dosa (185g)", 365, 7.4, 56.0, 12.4, 4.4, sod=640, pot=460, ingredients="fermented rice urad batter potato onion mustard seeds oil", aliases="masala dosa"),
 ]

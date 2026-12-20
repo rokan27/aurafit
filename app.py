@@ -1,4 +1,4 @@
-"""AuraFit Flask backend: auth, multi-device sync, nutrition proxy, smartwatch & OpenRouter AI."""
+"""AuraFit Flask backend: auth, multi-device sync, global+Indian nutrition search, recipe builder & analytics."""
 
 from __future__ import annotations
 
@@ -56,9 +56,60 @@ _AUTH_RATE_BUCKETS: dict[str, deque[float]] = defaultdict(deque)
 AUTH_RATE_WINDOW_SEC = 300
 AUTH_RATE_MAX_ATTEMPTS = 20
 SESSION_TTL_DAYS = 30
-APP_VERSION = "2.5.0"
-APP_BUILD = 15
-GITHUB_RELEASE_API = "https://api.github.com/repos/rokan27/aurafit/releases/tags/mobile-latest"
+APP_VERSION = "3.0.0"
+APP_BUILD = 16
+GITHUB_RELEASE_API = "https://api.github.com/repos/rokan27/aurafit/releases/latest"
+
+DEFAULT_PREFERENCES: dict[str, Any] = {
+    "theme_mode": "system",
+    "sidebar_collapsed": False,
+    "compact_mode": False,
+    "show_equation_bar": True,
+    "show_favorites_strip": True,
+    "unit_system": "metric",
+    "calorie_display": "remaining",
+    "macro_display_mode": "grams",
+    "fasting_enabled": True,
+    "hydration_reminders": False,
+    "online_search_enabled": True,
+    "show_verification_badges": True,
+}
+
+
+def normalize_preferences(raw: Any) -> dict[str, Any]:
+    """Parse and sanitize persisted UI & nutrition preferences safely."""
+    parsed: dict[str, Any] = {}
+    if isinstance(raw, dict):
+        parsed = raw
+    elif isinstance(raw, str) and raw.strip():
+        try:
+            obj = json.loads(raw)
+            if isinstance(obj, dict):
+                parsed = obj
+        except ValueError:
+            parsed = {}
+    out = dict(DEFAULT_PREFERENCES)
+    if parsed.get("theme_mode") in ("light", "dark", "system"):
+        out["theme_mode"] = parsed["theme_mode"]
+    if parsed.get("unit_system") in ("metric", "imperial"):
+        out["unit_system"] = parsed["unit_system"]
+    if parsed.get("calorie_display") in ("remaining", "consumed"):
+        out["calorie_display"] = parsed["calorie_display"]
+    if parsed.get("macro_display_mode") in ("grams", "percent"):
+        out["macro_display_mode"] = parsed["macro_display_mode"]
+    for bkey in (
+        "sidebar_collapsed",
+        "compact_mode",
+        "show_equation_bar",
+        "show_favorites_strip",
+        "fasting_enabled",
+        "hydration_reminders",
+        "online_search_enabled",
+        "show_verification_badges",
+    ):
+        if bkey in parsed:
+            out[bkey] = bool(parsed[bkey])
+    return out
 
 
 def check_auth_rate_limit(scope: str) -> bool:
@@ -196,15 +247,17 @@ def detect_platform(user_agent: str, explicit_platform: str | None) -> str:
 
 
 def sanitize_profile(row: dict[str, Any]) -> dict[str, Any]:
-    """Return profile dict without exposing the raw OpenRouter secret key."""
-    key = row.get("openrouter_api_key") or os.environ.get("OPENROUTER_API_KEY", "")
-    masked = ""
-    if key:
-        masked = f"{key[:8]}...{key[-4:]}" if len(key) > 12 else "Configured"
-    result = dict(row)
-    result.pop("openrouter_api_key", None)
-    result["has_openrouter_key"] = bool(key)
-    result["openrouter_key_preview"] = masked
+    """Return clean profile dictionary with normalized BMI and user preferences."""
+    allowed_fields = (
+        "user_id", "age", "gender", "height_cm", "weight_kg", "target_weight_kg",
+        "activity_level", "goal", "daily_calories", "protein_g", "carbs_g", "fat_g",
+        "water_ml_target", "steps_target", "fasting_start_iso", "fasting_goal_hours",
+        "onboarding_completed", "updated_at",
+    )
+    result = {k: row.get(k) for k in allowed_fields if k in row}
+    prefs = normalize_preferences(row.get("preferences_json", "{}"))
+    result["preferences"] = prefs
+    result["units"] = prefs["unit_system"]
     result["onboarding_completed"] = bool(result.get("onboarding_completed", 1))
     result.update(
         db.calculate_bmi(
@@ -643,20 +696,19 @@ def profile_endpoint() -> Any:
             fat_g = int(round(clamp_float(data.get("fat_g", existing["fat_g"]), 10, 400, float(existing["fat_g"]))))
             water_ml_target = int(round(clamp_float(data.get("water_ml_target", existing["water_ml_target"]), 500, 10000, float(existing["water_ml_target"]))))
 
-        api_key = existing["openrouter_api_key"]
-        if "openrouter_api_key" in data and data["openrouter_api_key"] is not None:
-            candidate = str(data["openrouter_api_key"]).strip()
-            if candidate == "__CLEAR__":
-                api_key = ""
-            elif candidate:
-                api_key = candidate
-
-        model = str(data.get("openrouter_model") or existing["openrouter_model"]).strip()
         if data.get("name"):
             conn.execute(
                 "UPDATE users SET name = ? WHERE id = ?",
                 (str(data["name"]).strip()[:60], user_id),
             )
+
+        existing_prefs = normalize_preferences(existing.get("preferences_json", "{}"))
+        if isinstance(data.get("preferences"), dict):
+            existing_prefs = normalize_preferences({**existing_prefs, **data["preferences"]})
+
+        fasting_goal_hours = int(
+            round(clamp_float(data.get("fasting_goal_hours", existing.get("fasting_goal_hours", 16)), 10, 22, 16))
+        )
 
         onboarding_completed = (
             1
@@ -669,8 +721,8 @@ def profile_endpoint() -> Any:
             UPDATE profiles SET
                 age = ?, gender = ?, height_cm = ?, weight_kg = ?, target_weight_kg = ?,
                 activity_level = ?, goal = ?, daily_calories = ?, protein_g = ?, carbs_g = ?,
-                fat_g = ?, water_ml_target = ?, steps_target = ?,
-                openrouter_api_key = ?, openrouter_model = ?, onboarding_completed = ?, updated_at = ?
+                fat_g = ?, water_ml_target = ?, steps_target = ?, fasting_goal_hours = ?,
+                onboarding_completed = ?, preferences_json = ?, updated_at = ?
             WHERE user_id = ?
             """,
             (
@@ -687,9 +739,9 @@ def profile_endpoint() -> Any:
                 fat_g,
                 water_ml_target,
                 steps_target,
-                api_key,
-                model,
+                fasting_goal_hours,
                 onboarding_completed,
+                json.dumps(existing_prefs),
                 now_iso,
                 user_id,
             ),
@@ -711,6 +763,36 @@ def profile_endpoint() -> Any:
             conn.execute("SELECT * FROM profiles WHERE user_id = ?", (user_id,)).fetchone()
         )
         return jsonify({"profile": sanitize_profile(updated)})
+
+
+@app.route("/api/settings", methods=["GET", "PUT"])
+@require_auth
+def settings_endpoint() -> Any:
+    """Dedicated endpoint to read and update UI, notification, unit, and goal preferences."""
+    user_id = g.user["user_id"]
+    with db.get_conn() as conn:
+        existing = dict(
+            conn.execute("SELECT * FROM profiles WHERE user_id = ?", (user_id,)).fetchone()
+        )
+        if request.method == "GET":
+            prof = sanitize_profile(existing)
+            return jsonify({"preferences": prof["preferences"], "profile": prof})
+
+        data = request.get_json(silent=True) or {}
+        prefs = normalize_preferences(existing.get("preferences_json", "{}"))
+        incoming_prefs = data.get("preferences") if isinstance(data.get("preferences"), dict) else data
+        prefs = normalize_preferences({**prefs, **incoming_prefs})
+
+        now_iso = db.utc_now_iso()
+        conn.execute(
+            "UPDATE profiles SET preferences_json = ?, updated_at = ? WHERE user_id = ?",
+            (json.dumps(prefs), now_iso, user_id),
+        )
+        conn.commit()
+        updated = dict(
+            conn.execute("SELECT * FROM profiles WHERE user_id = ?", (user_id,)).fetchone()
+        )
+    return jsonify({"preferences": prefs, "profile": sanitize_profile(updated)})
 
 
 # -------------------------
@@ -928,6 +1010,45 @@ def dashboard() -> Any:
             "SELECT * FROM food_logs WHERE user_id = ? AND log_date BETWEEN ? AND ?",
             (user_id, week_start, end_d.isoformat()),
         ).fetchall()
+        frequent_rows = conn.execute(
+            """
+            SELECT food_name, MAX(serving) AS serving,
+                   ROUND(AVG(calories)) AS calories,
+                   ROUND(AVG(protein_g), 1) AS protein_g,
+                   ROUND(AVG(carbs_g), 1) AS carbs_g,
+                   ROUND(AVG(fat_g), 1) AS fat_g,
+                   ROUND(AVG(fiber_g), 1) AS fiber_g,
+                   ROUND(AVG(sugar_g), 1) AS sugar_g,
+                   COUNT(*) AS times_logged
+            FROM food_logs
+            WHERE user_id = ?
+            GROUP BY LOWER(food_name)
+            ORDER BY times_logged DESC, MAX(id) DESC
+            LIMIT 8
+            """,
+            (user_id,),
+        ).fetchall()
+        recent_search_rows = conn.execute(
+            """
+            SELECT query, searched_at
+            FROM recent_searches
+            WHERE user_id = ?
+            ORDER BY searched_at DESC
+            LIMIT 8
+            """,
+            (user_id,),
+        ).fetchall()
+        recipe_rows = conn.execute(
+            """
+            SELECT id, recipe_name, cuisine, meal_type, servings, prep_minutes, cook_minutes,
+                   per_serving_json, times_logged, total_servings_logged
+            FROM saved_recipes
+            WHERE user_id = ?
+            ORDER BY times_logged DESC, id DESC
+            LIMIT 6
+            """,
+            (user_id,),
+        ).fetchall()
     week_days_count = max(1, len({r["log_date"] for r in week_rows}))
     week_totals = {
         "calories": round(sum(r["calories"] for r in week_rows) / week_days_count),
@@ -965,6 +1086,23 @@ def dashboard() -> Any:
             "nutrient_recommendations": nutrient_recommendations,
             "foods": foods,
             "favorites": favorites,
+            "frequent_foods": [dict(r) for r in frequent_rows],
+            "recent_searches": [r["query"] for r in recent_search_rows],
+            "saved_recipes_summary": [
+                {
+                    "id": r["id"],
+                    "recipe_name": r["recipe_name"],
+                    "cuisine": r["cuisine"],
+                    "meal_type": r["meal_type"],
+                    "servings": r["servings"],
+                    "prep_minutes": r["prep_minutes"],
+                    "cook_minutes": r["cook_minutes"],
+                    "per_serving": json.loads(r["per_serving_json"]),
+                    "times_logged": r["times_logged"],
+                    "total_servings_logged": r["total_servings_logged"],
+                }
+                for r in recipe_rows
+            ],
             "wearable": wearable,
             "metrics": metrics,
             "timeline": timeline,
@@ -1203,9 +1341,11 @@ def build_off_food_item(
 
     return {
         "name": label[:80],
-        "cuisine": "indian" if off_host.startswith("in.") else "global",
+        "cuisine": "indian" if off_host.startswith("in.") else "packaged",
+        "region": "packaged",
         "food_group": "packaged",
         "serving": f"100 {base_unit}",
+        "serving_grams": 100.0,
         "base_amount": 100,
         "base_unit": base_unit,
         "package_serving": raw_srv[:40],
@@ -1217,6 +1357,9 @@ def build_off_food_item(
         **extract_off_nutrients(nutr),
         "barcode": code_override or p.get("code") or "",
         "source": "openfoodfacts_in" if off_host.startswith("in.") else "openfoodfacts",
+        "verification": "external_off",
+        "verification_label": "Open Food Facts IN" if off_host.startswith("in.") else "Open Food Facts",
+        "verified": False,
     }
 
 
@@ -1246,6 +1389,7 @@ _SEARCH_SYNONYMS = {
     "chaval": "rice",
     "bhat": "rice",
     "chhole": "chole",
+    "chana": "chickpeas",
     "dahi": "dahi",
     "curd": "dahi",
     "yogurt": "dahi",
@@ -1258,6 +1402,8 @@ _SEARCH_SYNONYMS = {
     "murg": "chicken",
     "chiken": "chicken",
     "biriyani": "biryani",
+    "pulav": "pulao",
+    "pilaf": "pulao",
     "pau": "pav",
     "pao": "pav",
     "khichadi": "khichdi",
@@ -1265,6 +1411,21 @@ _SEARCH_SYNONYMS = {
     "chai": "chai",
     "tea": "chai",
     "kela": "banana",
+    "seb": "apple",
+    "tamatar": "tomato",
+    "pyaz": "onion",
+    "palak": "spinach",
+    "gobi": "cauliflower",
+    "gobhi": "cauliflower",
+    "chaas": "buttermilk",
+    "mattha": "buttermilk",
+    "taak": "buttermilk",
+    "wada": "vada",
+    "poori": "puri",
+    "chowmein": "noodles",
+    "momo": "momos",
+    "dumpling": "momos",
+    "dumplings": "momos",
 }
 _SEARCH_STOPWORDS = {"ki", "ka", "ke", "wali", "wala", "with", "and", "or", "in", "the", "of", "a", "an"}
 
@@ -1283,23 +1444,27 @@ def score_food_match(item: dict[str, Any], q_tokens: list[str], raw_q: str) -> f
     if not q_tokens:
         return 1.0
     name_l = item["name"].lower()
-    hay = f"{name_l} {item.get('food_group', '')} {item.get('region', '').replace('_', ' ')} {item.get('serving', '').lower()}"
+    hay = (
+        f"{name_l} {item.get('cuisine', '')} {item.get('food_group', '')} "
+        f"{item.get('region', '').replace('_', ' ')} {item.get('serving', '').lower()} "
+        f"{item.get('ingredients', '')} {item.get('aliases', '')}"
+    )
     hay_tokens = normalize_search_tokens(hay)
     if raw_q and raw_q in name_l:
-        return 100.0
+        return 120.0 if name_l.startswith(raw_q) else 100.0
     score = 0.0
     matched = 0
     for qt in q_tokens:
         if any(qt in ht for ht in hay_tokens):
-            score += 35.0
+            score += 36.0
             matched += 1
         else:
             best_sim = max((SequenceMatcher(None, qt, ht).ratio() for ht in hay_tokens), default=0.0)
-            if best_sim >= 0.68:
+            if best_sim >= 0.65:
                 score += best_sim * 28.0
                 matched += 1
     if matched == len(q_tokens):
-        score += 35.0
+        score += 38.0
     return score
 
 
@@ -1335,8 +1500,10 @@ def build_usda_food_item(f: dict[str, Any]) -> dict[str, Any] | None:
     return {
         "name": label[:80],
         "cuisine": "indian" if any(k in hint for k in ("aloo", "paneer", "dal", "roti", "naan", "curry", "masala", "samosa", "dosa", "idli", "chana", "rajma", "biryani", "lassi")) else "global",
+        "region": "usda",
         "food_group": "beverages" if is_liq else "mains",
         "serving": f"100 {unit}",
+        "serving_grams": 100.0,
         "base_amount": 100,
         "base_unit": unit,
         "calories": kcal,
@@ -1369,6 +1536,9 @@ def build_usda_food_item(f: dict[str, Any]) -> dict[str, Any] | None:
         "saturated_fat_g": round(nmap.get("606", 0.0), 1),
         "barcode": "",
         "source": "usda_fdc",
+        "verification": "usda_reference",
+        "verification_label": "USDA FoodData Central",
+        "verified": True,
         "_rel": 28.0,
     }
 
@@ -1431,27 +1601,52 @@ def search_foods() -> Any:
     cuisine = (request.args.get("cuisine") or "all").strip().lower()
     region = (request.args.get("region") or "all").strip().lower()
     food_group = (request.args.get("food_group") or "all").strip().lower()
-    sort_by = (request.args.get("sort") or "indian_first").strip().lower()
-    provider = (request.args.get("provider") or "in").strip().lower()
+    sort_by = (request.args.get("sort") or "relevance").strip().lower()
+    provider = (request.args.get("provider") or "world").strip().lower()
+    user_id = g.user["user_id"]
+
+    with db.get_conn() as conn:
+        prof_row = conn.execute("SELECT preferences_json FROM profiles WHERE user_id = ?", (user_id,)).fetchone()
+        user_prefs = normalize_preferences(prof_row["preferences_json"] if prof_row else "{}")
+        if len(query) >= 2:
+            conn.execute(
+                """
+                INSERT INTO recent_searches (user_id, query, searched_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(user_id, query) DO UPDATE SET searched_at = excluded.searched_at
+                """,
+                (user_id, query[:80], db.utc_now_iso()),
+            )
+            conn.commit()
 
     q_lower = query.lower()
     q_tokens = normalize_search_tokens(query)
     ext_query = " ".join(q_tokens) if q_tokens else query
 
-    def run_local_filter(allow_global_fallback: bool = False) -> list[dict[str, Any]]:
+    def run_local_filter(allow_relaxed_scope: bool = False) -> list[dict[str, Any]]:
         matches: list[dict[str, Any]] = []
         for item in db.CURATED_FOODS:
-            if not allow_global_fallback and cuisine != "all" and item.get("cuisine", "global") != cuisine:
+            item_cuisine = item.get("cuisine", "global")
+            if not allow_relaxed_scope and cuisine != "all" and item_cuisine != cuisine:
                 continue
-            if not allow_global_fallback and region != "all" and item.get("region", "") != region:
+            if not allow_relaxed_scope and region != "all" and item.get("region", "") != region:
                 continue
             if food_group != "all" and item.get("food_group", "mains") != food_group:
                 continue
             rel = score_food_match(item, q_tokens, q_lower)
             if q_tokens and rel <= 0:
                 continue
-            src_lbl = item.get("region", "indian").replace("_", " ") if item.get("cuisine") == "indian" else "curated"
-            matches.append({**item, "source": src_lbl, "_rel": rel})
+            src_lbl = item.get("region", "indian").replace("_", " ") if item_cuisine == "indian" else item_cuisine
+            matches.append(
+                {
+                    **item,
+                    "source": src_lbl,
+                    "verification": item.get("verification", "verified_curated"),
+                    "verification_label": "Verified Curated",
+                    "verified": True,
+                    "_rel": rel,
+                }
+            )
         return matches
 
     local_matches = run_local_filter(False)
@@ -1459,8 +1654,9 @@ def search_foods() -> Any:
         local_matches = run_local_filter(True)
 
     remote_matches: list[dict[str, Any]] = []
-    if len(ext_query) >= 2 and request.args.get("online", "1") == "1":
-        off_host = "in.openfoodfacts.org" if provider == "in" or cuisine == "indian" else "world.openfoodfacts.org"
+    allow_online = request.args.get("online", "1") == "1" and user_prefs.get("online_search_enabled", True)
+    if len(ext_query) >= 2 and allow_online:
+        off_host = "in.openfoodfacts.org" if (provider == "in" or cuisine == "indian") else "world.openfoodfacts.org"
         with ThreadPoolExecutor(max_workers=2) as pool:
             f_usda = pool.submit(fetch_usda_foods, ext_query)
             f_off = pool.submit(fetch_off_foods, ext_query, off_host)
@@ -1485,11 +1681,19 @@ def search_foods() -> Any:
         combined.sort(key=lambda x: int(x.get("calories") or 0))
     elif sort_by == "name_asc":
         combined.sort(key=lambda x: str(x.get("name") or "").lower())
-    else:
+    elif sort_by == "indian_first":
         combined.sort(
             key=lambda x: (
                 -float(x.get("_rel", 0)),
                 0 if x.get("cuisine") == "indian" else 1,
+                -float(x.get("protein_g") or 0),
+            )
+        )
+    else:
+        combined.sort(
+            key=lambda x: (
+                -float(x.get("_rel", 0)),
+                0 if x.get("verified") else 1,
                 -float(x.get("protein_g") or 0),
             )
         )
@@ -1498,10 +1702,73 @@ def search_foods() -> Any:
 
     return jsonify(
         {
-            "results": combined[:30],
+            "results": combined[:40],
+            "total_curated": len(db.CURATED_FOODS),
             "source": "hybrid_usda_off" if remote_matches else "curated",
         }
     )
+
+
+@app.route("/api/foods/suggestions", methods=["GET"])
+@require_auth
+def food_suggestions() -> Any:
+    """Fast autocomplete suggestions matching dish names, aliases, and ingredients."""
+    q = (request.args.get("q") or "").strip().lower()
+    tokens = normalize_search_tokens(q)
+    suggestions: list[dict[str, Any]] = []
+    for item in db.CURATED_FOODS:
+        score = score_food_match(item, tokens, q) if q else 1.0
+        if score > 0:
+            suggestions.append(
+                {
+                    "name": item["name"],
+                    "cuisine": item.get("cuisine", "global"),
+                    "calories": item["calories"],
+                    "serving": item["serving"],
+                    "score": score,
+                }
+            )
+    suggestions.sort(key=lambda x: (-x["score"], x["name"]))
+    return jsonify({"suggestions": suggestions[:8]})
+
+
+@app.route("/api/foods/recent", methods=["GET", "DELETE"])
+@require_auth
+def food_recents() -> Any:
+    """Fetch or clear user recent searches and frequently logged foods."""
+    user_id = g.user["user_id"]
+    with db.get_conn() as conn:
+        if request.method == "DELETE":
+            conn.execute("DELETE FROM recent_searches WHERE user_id = ?", (user_id,))
+            conn.commit()
+            return jsonify({"ok": True, "recent_searches": []})
+        recents = [
+            r["query"]
+            for r in conn.execute(
+                "SELECT query FROM recent_searches WHERE user_id = ? ORDER BY searched_at DESC LIMIT 10",
+                (user_id,),
+            ).fetchall()
+        ]
+        frequent = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT food_name, MAX(serving) AS serving,
+                       ROUND(AVG(calories)) AS calories,
+                       ROUND(AVG(protein_g), 1) AS protein_g,
+                       ROUND(AVG(carbs_g), 1) AS carbs_g,
+                       ROUND(AVG(fat_g), 1) AS fat_g,
+                       COUNT(*) AS times_logged
+                FROM food_logs
+                WHERE user_id = ?
+                GROUP BY LOWER(food_name)
+                ORDER BY times_logged DESC
+                LIMIT 8
+                """,
+                (user_id,),
+            ).fetchall()
+        ]
+    return jsonify({"recent_searches": recents, "frequent_foods": frequent})
 
 
 @app.route("/api/foods/barcode/<code>", methods=["GET"])
@@ -1857,12 +2124,15 @@ def import_wearable_csv_or_json() -> Any:
 
 
 # -------------------------
-# OpenRouter Free AI Reports
+# Nutrition & Wearable Analytics Reports
 # -------------------------
 
 
-def build_local_fallback_report(stats: dict[str, Any]) -> dict[str, Any]:
-    """Deterministic nutrition + smartwatch analysis when no OpenRouter key is set."""
+def build_analytics_report(stats: dict[str, Any]) -> dict[str, Any]:
+    """Build deterministic analytics summary strictly from actual logged meals and telemetry."""
+    days_logged = int(stats.get("days_logged", 0))
+    period_days = int(stats.get("period_days", 7))
+    incomplete_days = max(0, period_days - days_logged)
     target_kcal = stats["targets"]["daily_calories"]
     avg_in = stats["averages"]["calories_in"]
     avg_burn = stats["averages"]["active_calories"]
@@ -1872,6 +2142,36 @@ def build_local_fallback_report(stats: dict[str, Any]) -> dict[str, Any]:
     steps = stats["averages"]["steps"]
     sleep = stats["averages"]["sleep_hours"]
     water = stats["averages"]["water_ml"]
+
+    if days_logged == 0:
+        return {
+            "wellness_score": 0,
+            "headline": "Insufficient Logged Data for Period",
+            "data_quality": f"0 of {period_days} days logged — record meals to compute real calorie & micronutrient averages.",
+            "summary": (
+                f"No meals were recorded in the last {period_days} days. Nutrition targets are set to "
+                f"{target_kcal} kcal and {protein_target}g protein/day."
+            ),
+            "macro_analysis": {
+                "calorie_balance": "No meal logs recorded for this window.",
+                "protein_status": "Log at least 2 days of food to measure protein consistency.",
+                "carb_fat_split": "Carbohydrates, fat, fiber, and sugar averages appear once meals are logged.",
+            },
+            "wearable_insights": {
+                "activity": f"Wearable averages: {steps:,} steps/day and {stats['averages']['workout_minutes']} active mins/day.",
+                "recovery": f"Sleep averaged {sleep} hrs/night and logged hydration averaged {water} ml/day.",
+            },
+            "micronutrient_alerts": {
+                "over_limit": ["Insufficient meal data to evaluate upper limits."],
+                "low_nutrients": ["Log meals to measure Vitamin C, D, B12, Iron, and Calcium."],
+            },
+            "action_items": [
+                "Log breakfast, lunch, dinner, and snacks for at least 3 consecutive days.",
+                f"Aim toward your {protein_target}g daily protein target using your Recipe Builder.",
+                f"Hydrate with at least {stats['targets']['water_ml_target']} ml water daily.",
+            ],
+            "next_week_focus": "Build a 5-day food diary baseline for accurate trend tracking.",
+        }
 
     cal_diff = abs(avg_in - target_kcal)
     score = 72
@@ -1886,34 +2186,44 @@ def build_local_fallback_report(stats: dict[str, Any]) -> dict[str, Any]:
     score = max(45, min(97, score))
 
     protein_pct = int(round((protein / max(1, protein_target)) * 100))
+    gap_note = (
+        f"Note: {incomplete_days} of {period_days} days had no food logs and were excluded from meal averages."
+        if incomplete_days > 0
+        else f"Complete tracking across all {period_days} days."
+    )
     return {
         "wellness_score": score,
         "headline": (
-            "Balanced Deficit & Strong Wearable Output"
+            "On-Target Calorie Balance & Solid Output"
             if net_avg <= target_kcal
-            else "Calorie Surplus Detected — Tune Portion Density"
+            else "Intake Above Daily Budget — Review High-Density Meals"
         ),
+        "data_quality": gap_note,
+        "incomplete_days": incomplete_days,
+        "logged_days": days_logged,
+        "frequent_foods": stats.get("frequent_foods", []),
         "summary": (
-            f"Across the last {stats['period_days']} days ({stats['days_logged']} logged days), "
-            f"your average intake was {avg_in} kcal/day with {avg_burn} kcal/day burned via smartwatch "
-            f"activity (net {net_avg} kcal/day vs {target_kcal} kcal target). Average steps stood at "
-            f"{steps:,}/day and sleep averaged {sleep}h."
+            f"Across {days_logged} logged day(s) in the last {period_days} days, average food intake was "
+            f"{avg_in} kcal/day with {avg_burn} kcal/day active burn (net {net_avg} kcal/day vs {target_kcal} kcal target). "
+            f"Average fiber was {stats['averages'].get('fiber_g', 0)}g and sugar {stats['averages'].get('sugar_g', 0)}g/day. "
+            f"{gap_note}"
         ),
         "macro_analysis": {
             "calorie_balance": (
                 f"Average intake ({avg_in} kcal) vs target ({target_kcal} kcal) leaves a "
-                f"{target_kcal - net_avg:+d} kcal net buffer including exercise burn."
+                f"{target_kcal - net_avg:+d} kcal net balance including wearable burn."
             ),
             "protein_status": (
                 f"Averaging {protein}g protein/day ({protein_pct}% of your {protein_target}g goal). "
                 + (
-                    "Great muscle-sparing intake."
+                    "Consistent muscle-supporting intake."
                     if protein_pct >= 85
-                    else "Add 1 scoop whey, paneer, or 2 eggs to hit your lean target."
+                    else "Add 1 scoop whey, paneer, or 2 eggs to hit your protein target."
                 )
             ),
             "carb_fat_split": (
-                f"Carbs averaged {stats['averages']['carbs_g']}g and fats {stats['averages']['fat_g']}g/day."
+                f"Carbs averaged {stats['averages']['carbs_g']}g, Fats {stats['averages']['fat_g']}g, "
+                f"and Fiber {stats['averages'].get('fiber_g', 0)}g per logged day."
             ),
         },
         "wearable_insights": {
@@ -1928,19 +2238,19 @@ def build_local_fallback_report(stats: dict[str, Any]) -> dict[str, Any]:
         "micronutrient_alerts": build_micro_report_lines(stats),
         "action_items": [
             (
-                f"Increase water intake from {water} ml toward {stats['targets']['water_ml_target']} ml/day."
+                f"Increase hydration from {water} ml toward {stats['targets']['water_ml_target']} ml/day."
                 if water < stats["targets"]["water_ml_target"]
-                else "Maintain your strong daily hydration habit."
+                else "Maintain your daily hydration consistency."
             ),
             (
-                f"Aim for +{max(15, protein_target - round(protein))}g protein daily to close your macro gap."
+                f"Close your protein gap (+{max(15, protein_target - round(protein))}g/day) across main meals."
                 if protein < protein_target * 0.9
-                else "Protein consistency is dialed in — keep spreading it across 3–4 meals."
+                else "Protein consistency is on target — keep balanced spacing across meals."
             ),
             (
-                f"Push daily steps by +{max(1000, stats['targets']['steps_target'] - steps)} to hit your {stats['targets']['steps_target']:,} step goal."
+                f"Add +{max(1000, stats['targets']['steps_target'] - steps)} daily steps to reach {stats['targets']['steps_target']:,}/day."
                 if steps < stats["targets"]["steps_target"]
-                else "Excellent wearable step streak — schedule 1 active recovery walk this week."
+                else "Step count exceeds daily target — prioritize recovery sleep."
             ),
         ],
         "next_week_focus": (
@@ -1950,7 +2260,7 @@ def build_local_fallback_report(stats: dict[str, Any]) -> dict[str, Any]:
 
 
 def build_micro_report_lines(stats: dict[str, Any]) -> dict[str, Any]:
-    """Summarize vitamin/mineral adequacy and over-limit intake for AI fallback."""
+    """Summarize actual micronutrient adequacy and over-limit intake."""
     avgs = stats.get("averages", {})
     excesses = []
     if avgs.get("caffeine_mg", 0) > 400:
@@ -1963,37 +2273,28 @@ def build_micro_report_lines(stats: dict[str, Any]) -> dict[str, Any]:
         excesses.append(f"Cholesterol averaged {avgs['cholesterol_mg']} mg/day (over 300 mg limit).")
 
     gaps = []
+    if avgs.get("fiber_g", 0) < 22:
+        gaps.append(f"Fiber ({avgs.get('fiber_g', 0)} g vs 28 g)")
     if avgs.get("vitamin_c_mg", 0) < 60:
         gaps.append(f"Vitamin C ({avgs.get('vitamin_c_mg', 0)} mg vs 75-90 mg)")
     if avgs.get("vitamin_d_mcg", 0) < 10:
         gaps.append(f"Vitamin D ({avgs.get('vitamin_d_mcg', 0)} mcg vs 15 mcg)")
+    if avgs.get("vitamin_b12_mcg", 0) < 1.8:
+        gaps.append(f"Vitamin B12 ({avgs.get('vitamin_b12_mcg', 0)} mcg vs 2.4 mcg)")
     if avgs.get("calcium_mg", 0) < 700:
         gaps.append(f"Calcium ({avgs.get('calcium_mg', 0)} mg vs 1000 mg)")
     if avgs.get("iron_mg", 0) < 8:
-        gaps.append(f"Iron ({avgs.get('iron_mg', 0)} mg)")
+        gaps.append(f"Iron ({avgs.get('iron_mg', 0)} mg vs 14-18 mg)")
 
     return {
-        "over_limit": excesses if excesses else ["No daily upper limits (caffeine, sodium, sugar, cholesterol) exceeded on average."],
-        "low_nutrients": gaps if gaps else ["Key vitamins and minerals are well-covered."],
+        "over_limit": excesses if excesses else ["No daily upper limits (caffeine, sodium, sugar, cholesterol) exceeded on logged days."],
+        "low_nutrients": gaps if gaps else ["Tracked vitamins and minerals meet baseline targets."],
     }
 
 
-def extract_json_object(text: str) -> dict[str, Any]:
-    """Parse JSON even if an LLM wraps it in markdown code fences."""
-    cleaned = text.strip()
-    if cleaned.startswith("```"):
-        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
-        cleaned = re.sub(r"\s*```$", "", cleaned)
-    start = cleaned.find("{")
-    end = cleaned.rfind("}")
-    if start != -1 and end != -1:
-        cleaned = cleaned[start : end + 1]
-    return json.loads(cleaned)
-
-
-@app.route("/api/ai/reports", methods=["GET"])
+@app.route("/api/reports/history", methods=["GET"])
 @require_auth
-def list_ai_reports() -> Any:
+def list_analytics_reports() -> Any:
     with db.get_conn() as conn:
         rows = conn.execute(
             """
@@ -2005,23 +2306,22 @@ def list_ai_reports() -> Any:
             """,
             (g.user["user_id"],),
         ).fetchall()
-    reports = []
-    for r in rows:
-        reports.append(
-            {
-                "id": r["id"],
-                "period_days": r["period_days"],
-                "model_used": r["model_used"],
-                "report": json.loads(r["report_json"]),
-                "created_at": r["created_at"],
-            }
-        )
+    reports = [
+        {
+            "id": r["id"],
+            "period_days": r["period_days"],
+            "engine": r["model_used"],
+            "report": json.loads(r["report_json"]),
+            "created_at": r["created_at"],
+        }
+        for r in rows
+    ]
     return jsonify({"reports": reports})
 
 
-@app.route("/api/ai/report", methods=["POST"])
+@app.route("/api/reports/generate", methods=["POST"])
 @require_auth
-def generate_ai_report() -> Any:
+def generate_analytics_report() -> Any:
     data = request.get_json(silent=True) or {}
     period_days = max(3, min(30, int(data.get("period_days") or 7)))
     user_id = g.user["user_id"]
@@ -2054,7 +2354,7 @@ def generate_ai_report() -> Any:
             SELECT food_name, COUNT(*) AS times, ROUND(AVG(calories)) AS avg_kcal
             FROM food_logs
             WHERE user_id = ? AND log_date BETWEEN ? AND ?
-            GROUP BY food_name
+            GROUP BY LOWER(food_name)
             ORDER BY times DESC
             LIMIT 6
             """,
@@ -2098,104 +2398,27 @@ def generate_ai_report() -> Any:
             "steps_target": profile["steps_target"],
         },
         "averages": {
-            "calories_in": int(round(sum(r["calories"] for r in food_days) / n_food)),
-            "protein_g": round(sum(r["protein_g"] for r in food_days) / n_food, 1),
-            "carbs_g": round(sum(r["carbs_g"] for r in food_days) / n_food, 1),
-            "fat_g": round(sum(r["fat_g"] for r in food_days) / n_food, 1),
-            "fiber_g": round(sum(r["fiber_g"] for r in food_days) / n_food, 1),
+            "calories_in": int(round(sum(r["calories"] for r in food_days) / n_food)) if food_days else 0,
+            "protein_g": round(sum(r["protein_g"] for r in food_days) / n_food, 1) if food_days else 0.0,
+            "carbs_g": round(sum(r["carbs_g"] for r in food_days) / n_food, 1) if food_days else 0.0,
+            "fat_g": round(sum(r["fat_g"] for r in food_days) / n_food, 1) if food_days else 0.0,
+            "fiber_g": round(sum(r["fiber_g"] for r in food_days) / n_food, 1) if food_days else 0.0,
             **{
-                col: round(sum(float(r[col] or 0) for r in food_days) / n_food, 1)
+                col: (round(sum(float(r[col] or 0) for r in food_days) / n_food, 1) if food_days else 0.0)
                 for col in db.MICRONUTRIENT_COLUMNS
             },
-            "steps": int(round(sum(r["steps"] for r in wearables) / n_wear)),
-            "active_calories": int(round(sum(r["active_calories"] for r in wearables) / n_wear)),
-            "avg_hr": int(round(sum(r["avg_hr"] for r in wearables) / n_wear)) if wearables else 72,
-            "sleep_hours": round(sum(r["sleep_hours"] for r in wearables) / n_wear, 1) if wearables else 7.0,
-            "workout_minutes": int(round(sum(r["workout_minutes"] for r in wearables) / n_wear)),
-            "water_ml": int(round(sum(r["water_ml"] for r in metrics) / n_met)),
+            "steps": int(round(sum(r["steps"] for r in wearables) / n_wear)) if wearables else 0,
+            "active_calories": int(round(sum(r["active_calories"] for r in wearables) / n_wear)) if wearables else 0,
+            "avg_hr": int(round(sum(r["avg_hr"] for r in wearables) / n_wear)) if wearables else 0,
+            "sleep_hours": round(sum(r["sleep_hours"] for r in wearables) / n_wear, 1) if wearables else 0.0,
+            "workout_minutes": int(round(sum(r["workout_minutes"] for r in wearables) / n_wear)) if wearables else 0,
+            "water_ml": int(round(sum(r["water_ml"] for r in metrics) / n_met)) if metrics else 0,
         },
         "frequent_foods": [dict(r) for r in top_foods],
     }
 
-    api_key = (
-        profile.get("openrouter_api_key")
-        or os.environ.get("OPENROUTER_API_KEY", "")
-    ).strip()
-    requested_model = (
-        data.get("model")
-        or profile.get("openrouter_model")
-        or os.environ.get("OPENROUTER_MODEL", "meta-llama/llama-3.3-70b-instruct:free")
-    ).strip()
-
-    report_obj: dict[str, Any] | None = None
-    model_used = "AuraFit Smart Analyzer (Local Fallback)"
-    mode = "local_fallback"
-    note = ""
-
-    if api_key:
-        system_prompt = (
-            "You are an expert sports nutritionist and wearable health analyst. "
-            "Analyze the user's nutrition, calorie burn, sleep, heart rate, and weight stats. "
-            "Reply ONLY with valid JSON matching this exact schema:\n"
-            "{\n"
-            '  "wellness_score": <integer 0-100>,\n'
-            '  "headline": "<short 5-8 word insight>",\n'
-            '  "summary": "<2-3 sentence executive summary with exact numbers>",\n'
-            '  "macro_analysis": {\n'
-            '    "calorie_balance": "<1-2 sentences>",\n'
-            '    "protein_status": "<1-2 sentences>",\n'
-            '    "carb_fat_split": "<1-2 sentences>"\n'
-            "  },\n"
-            '  "wearable_insights": {\n'
-            '    "activity": "<1-2 sentences on steps, active burn, HR>",\n'
-            '    "recovery": "<1-2 sentences on sleep & hydration>"\n'
-            "  },\n"
-            '  "micronutrient_alerts": {\n'
-            '    "over_limit": ["<any nutrient consumed above safe daily limit like caffeine, sodium, sugar, cholesterol>"],\n'
-            '    "low_nutrients": ["<any low vitamin or mineral like Vitamin C, D, B12, Iron, Calcium>"]\n'
-            "  },\n"
-            '  "action_items": ["<item 1>", "<item 2>", "<item 3>"],\n'
-            '  "next_week_focus": "<1 concise goal sentence>"\n'
-            "}"
-        )
-        try:
-            resp = requests.post(
-                "https://openrouter.ai/api/v1/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                    "HTTP-Referer": "http://localhost:5050",
-                    "X-Title": "AuraFit BCA Tracker",
-                },
-                json={
-                    "model": requested_model,
-                    "temperature": 0.4,
-                    "messages": [
-                        {"role": "system", "content": system_prompt},
-                        {
-                            "role": "user",
-                            "content": f"User telemetry & food stats:\n{json.dumps(stats, indent=2)}",
-                        },
-                    ],
-                },
-                timeout=25,
-            )
-            if resp.ok:
-                payload = resp.json()
-                content = payload["choices"][0]["message"]["content"]
-                report_obj = extract_json_object(content)
-                model_used = payload.get("model") or requested_model
-                mode = "openrouter"
-            else:
-                note = f"OpenRouter returned HTTP {resp.status_code}; used local analyzer fallback."
-        except Exception as exc:
-            note = f"OpenRouter unavailable ({exc}); used local analyzer fallback."
-    else:
-        note = "No OpenRouter API key configured — generated using AuraFit Local Analyzer. Add your free OpenRouter key in Settings to enable cloud LLM reports."
-
-    if report_obj is None:
-        report_obj = build_local_fallback_report(stats)
-
+    engine_name = "AuraFit Deterministic Analytics Engine"
+    report_obj = build_analytics_report(stats)
     now_iso = db.utc_now_iso()
     with db.get_conn() as conn:
         cur = conn.execute(
@@ -2203,7 +2426,7 @@ def generate_ai_report() -> Any:
             INSERT INTO ai_reports (user_id, period_days, model_used, report_json, created_at)
             VALUES (?, ?, ?, ?, ?)
             """,
-            (user_id, period_days, model_used, json.dumps(report_obj), now_iso),
+            (user_id, period_days, engine_name, json.dumps(report_obj), now_iso),
         )
         conn.commit()
         report_id = cur.lastrowid
@@ -2212,9 +2435,7 @@ def generate_ai_report() -> Any:
         {
             "id": report_id,
             "period_days": period_days,
-            "model_used": model_used,
-            "mode": mode,
-            "note": note,
+            "engine": engine_name,
             "stats": stats,
             "report": report_obj,
             "created_at": now_iso,
@@ -2223,183 +2444,93 @@ def generate_ai_report() -> Any:
 
 
 # -------------------------
-# AI Meal Photo Estimator
+# Weekly Grocery & Meal Prep Generator
 # -------------------------
 
 
-def fallback_meal_photo_estimate(hint: str) -> list[dict[str, Any]]:
-    """Estimate meal items from hint keywords or return a balanced plate preview."""
-    text = hint.lower()
-    matched = [
-        {
-            "food_name": item["name"],
-            "serving": item["serving"],
-            "calories": item["calories"],
-            "protein_g": item["protein_g"],
-            "carbs_g": item["carbs_g"],
-            "fat_g": item["fat_g"],
-            "fiber_g": item["fiber_g"],
-        }
-        for item in db.CURATED_FOODS
-        if any(w in item["name"].lower() for w in re.findall(r"[a-z]{3,}", text))
-    ]
-    if matched:
-        return matched[:4]
-    return [
-        {
-            "food_name": "Estimated Balanced Meal Plate",
-            "serving": "1 plate (~320g)",
-            "calories": 460,
-            "protein_g": 26.0,
-            "carbs_g": 52.0,
-            "fat_g": 15.0,
-            "fiber_g": 6.0,
-        }
-    ]
-
-
-@app.route("/api/ai/meal-photo", methods=["POST"])
-@require_auth
-def estimate_meal_photo() -> Any:
-    data = request.get_json(silent=True) or {}
-    image_data_url = (data.get("image_data_url") or "").strip()
-    hint = (data.get("hint") or "").strip()
-    if not image_data_url and not hint:
-        return jsonify({"error": "Upload a meal photo or describe your plate"}), 400
-
-    with db.get_conn() as conn:
-        profile = dict(
-            conn.execute("SELECT * FROM profiles WHERE user_id = ?", (g.user["user_id"],)).fetchone()
-        )
-
-    api_key = (
-        profile.get("openrouter_api_key")
-        or os.environ.get("OPENROUTER_API_KEY", "")
-    ).strip()
-    vision_model = (
-        data.get("model")
-        or "google/gemma-3-27b-it:free"
-    ).strip()
-
-    items: list[dict[str, Any]] | None = None
-    mode = "local_fallback"
-    model_used = "AuraFit Meal Estimator (Local)"
-    note = ""
-
-    if api_key and image_data_url.startswith("data:image/"):
-        prompt = (
-            "Identify the foods visible in this meal photo and estimate calories and macros. "
-            f"User hint: '{hint or 'none'}'. "
-            "Respond ONLY with valid JSON: "
-            '{"items": [{"food_name": "...", "serving": "...", "calories": 250, "protein_g": 15, "carbs_g": 30, "fat_g": 8, "fiber_g": 3}]}'
-        )
-        try:
-            resp = requests.post(
-                "https://openrouter.ai/api/v1/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                    "HTTP-Referer": "http://localhost:5050",
-                    "X-Title": "AuraFit Meal Vision",
-                },
-                json={
-                    "model": vision_model,
-                    "temperature": 0.3,
-                    "messages": [
-                        {
-                            "role": "user",
-                            "content": [
-                                {"type": "text", "text": prompt},
-                                {"type": "image_url", "image_url": {"url": image_data_url}},
-                            ],
-                        }
-                    ],
-                },
-                timeout=25,
-            )
-            if resp.ok:
-                payload = resp.json()
-                parsed = extract_json_object(payload["choices"][0]["message"]["content"])
-                if isinstance(parsed.get("items"), list) and parsed["items"]:
-                    items = parsed["items"]
-                    mode = "openrouter_vision"
-                    model_used = payload.get("model") or vision_model
-            else:
-                note = f"OpenRouter Vision returned HTTP {resp.status_code}; using editable local estimate."
-        except Exception as exc:
-            note = f"OpenRouter Vision unavailable ({exc}); using editable local estimate."
-    else:
-        note = "No OpenRouter key configured — generated editable local estimate from your meal hint/photo."
-
-    if not items:
-        items = fallback_meal_photo_estimate(hint)
-
-    return jsonify({"items": items, "mode": mode, "model_used": model_used, "note": note})
-
-
-# -------------------------
-# Weekly AI Grocery & Meal Prep Generator
-# -------------------------
-
-
-def fallback_grocery_plan(profile: dict[str, Any]) -> dict[str, Any]:
-    """Generate a budget-friendly weekly grocery & prep plan tailored to macros."""
+def build_grocery_plan(profile: dict[str, Any], diet_pref: str, frequent_names: list[str]) -> dict[str, Any]:
+    """Generate a tailored weekly grocery list & prep guide from goal, diet preference & top foods."""
     goal_label = {
         "lose": "Fat Loss",
         "lean_lose": "Lean Cut",
         "maintain": "Maintenance",
         "gain": "Lean Muscle Gain",
     }.get(profile["goal"], "Balanced Fitness")
+
+    protein_items = {
+        "vegan": [
+            "Extra-Firm Tofu (800g)",
+            "Yellow Moong & Masoor Dal (1.5 kg)",
+            "Kabuli Chana & Rajma (1 kg)",
+            "Soy Chunks / Soya Granules (400g)",
+            "Roasted Peanuts & Pumpkin Seeds (400g)",
+        ],
+        "vegetarian": [
+            "Fresh Low-Fat Paneer (750g)",
+            "Plain Curd / Greek Yogurt (1.5 kg)",
+            "Yellow Moong & Toor Dal (1.2 kg)",
+            "Besan & Kabuli Chana (1 kg)",
+            "Whey Protein or Roasted Chana (500g)",
+        ],
+        "high_protein": [
+            "Chicken Breast (1.2 kg) or Paneer (800g)",
+            "Whole Eggs (30-pack)",
+            "Unsweetened Whey Isolate (1 tub)",
+            "Greek Yogurt / Skim Milk (2 L)",
+            "Moong Dal & Black Chana (1 kg)",
+        ],
+    }.get(
+        diet_pref,
+        [
+            "Eggs (24-pack) or Tofu (600g)",
+            "Fresh Paneer (600g) / Chicken Breast (1 kg)",
+            "Plain Curd / Yogurt (1 kg)",
+            "Yellow Moong & Toor Dal (1 kg)",
+            "Roasted Chana / Peanut Butter (500g)",
+        ],
+    )
+
+    fav_note = f" (incorporating your staples: {', '.join(frequent_names[:3])})" if frequent_names else ""
     return {
-        "plan_title": f"7-Day {goal_label} Student Grocery & Prep Plan",
+        "plan_title": f"7-Day {goal_label} Grocery & Prep Plan ({diet_pref.replace('_', ' ').title()})",
         "daily_targets_summary": (
             f"{profile['daily_calories']} kcal · {profile['protein_g']}g P · "
-            f"{profile['carbs_g']}g C · {profile['fat_g']}g F"
+            f"{profile['carbs_g']}g C · {profile['fat_g']}g F{fav_note}"
         ),
         "categories": [
+            {"name": "Protein Foundation", "items": protein_items},
             {
-                "name": "High-Protein Staples",
+                "name": "Grains, Lentils & Produce",
                 "items": [
-                    "Eggs (30-pack) or Tofu (600g)",
-                    "Low-fat Paneer (600g) / Chicken Breast (1 kg)",
-                    "Greek Yogurt / Curd (1 kg)",
-                    "Yellow Moong & Toor Dal (1 kg)",
-                    "Whey Protein or Roasted Chana (500g)",
+                    "Whole Wheat Chakki Atta (2 kg) & Rolled Oats (1 kg)",
+                    "Basmati or Brown Rice (1 kg) & Poha (500g)",
+                    "Spinach, Broccoli, Onions, Tomatoes, Potatoes",
+                    "Bananas (1 dozen), Apples (6 pcs) & Citrus",
                 ],
             },
             {
-                "name": "Smart Complex Carbs",
+                "name": "Healthy Fats, Seeds & Pantry",
                 "items": [
-                    "Rolled Oats (1 kg)",
-                    "Whole Wheat Atta / Brown Bread",
-                    "Basmati / Brown Rice (1 kg)",
-                    "Poha & Sprouts Mix (500g)",
-                    "Bananas (1 dozen) & Apples (6 pcs)",
-                ],
-            },
-            {
-                "name": "Healthy Fats & Fiber",
-                "items": [
-                    "Unsweetened Peanut Butter (340g)",
-                    "Almonds & Chia Seeds (250g)",
-                    "Spinach, Tomatoes, Onions, Cucumbers",
-                    "Olive / Mustard Oil & Lemon",
+                    "Chia, Pumpkin & Flax Seeds (250g mix)",
+                    "Almonds / Walnuts (250g)",
+                    "Olive Oil / Mustard Oil / Desi Ghee",
+                    "Ginger, Garlic, Lemon, Cumin & Garam Masala",
                 ],
             },
         ],
         "meal_prep_ideas": [
-            "Overnight Protein Oats: Batch-prep 3 jars of oats + milk + chia + 1 banana for fast college mornings.",
-            "High-Protein Lunch Bowl: Pair 150g grilled chicken or paneer bhurji with dal + 1 cup steamed rice.",
-            "5-Minute Evening Snack: Sprouts veggie chaat or hung curd with roasted almonds.",
+            "Batch-soak chickpeas/rajma every Sunday so home curries cook in under 15 minutes.",
+            "Pre-mix dry seed jars (chia + pumpkin + flax) in your Recipe Builder for 1-tap breakfast topping.",
+            "Prep versatile Paneer or Tofu Rice Bowls for quick high-protein lunches.",
         ],
     }
 
 
-@app.route("/api/ai/grocery-plan", methods=["POST"])
+@app.route("/api/reports/grocery-plan", methods=["POST"])
 @require_auth
 def generate_grocery_plan() -> Any:
     data = request.get_json(silent=True) or {}
-    diet_pref = (data.get("diet_pref") or "balanced").strip()
+    diet_pref = (data.get("diet_pref") or "balanced").strip().lower()
     user_id = g.user["user_id"]
 
     with db.get_conn() as conn:
@@ -2407,68 +2538,12 @@ def generate_grocery_plan() -> Any:
             conn.execute("SELECT * FROM profiles WHERE user_id = ?", (user_id,)).fetchone()
         )
         favs = conn.execute(
-            "SELECT food_name FROM food_logs WHERE user_id = ? GROUP BY food_name ORDER BY COUNT(*) DESC LIMIT 6",
+            "SELECT food_name FROM food_logs WHERE user_id = ? GROUP BY LOWER(food_name) ORDER BY COUNT(*) DESC LIMIT 5",
             (user_id,),
         ).fetchall()
 
-    api_key = (
-        profile.get("openrouter_api_key")
-        or os.environ.get("OPENROUTER_API_KEY", "")
-    ).strip()
-    model = (
-        profile.get("openrouter_model")
-        or os.environ.get("OPENROUTER_MODEL", "meta-llama/llama-3.3-70b-instruct:free")
-    ).strip()
-
-    plan: dict[str, Any] | None = None
-    mode = "local_fallback"
-    model_used = "AuraFit Budget Prep Planner (Local)"
-    note = ""
-
-    if api_key:
-        prompt = (
-            "Create a practical, student-budget 7-day grocery list & 3 meal prep ideas. "
-            f"Diet preference: {diet_pref}. Goal: {profile['goal']}. "
-            f"Daily targets: {profile['daily_calories']} kcal, {profile['protein_g']}g protein, "
-            f"{profile['carbs_g']}g carbs, {profile['fat_g']}g fat. "
-            f"User frequent foods: {[f['food_name'] for f in favs]}. "
-            "Reply ONLY with valid JSON matching: "
-            '{"plan_title": "...", "daily_targets_summary": "...", '
-            '"categories": [{"name": "...", "items": ["...", "..."]}], '
-            '"meal_prep_ideas": ["...", "...", "..."]}'
-        )
-        try:
-            resp = requests.post(
-                "https://openrouter.ai/api/v1/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                    "HTTP-Referer": "http://localhost:5050",
-                    "X-Title": "AuraFit Grocery Planner",
-                },
-                json={
-                    "model": model,
-                    "temperature": 0.45,
-                    "messages": [{"role": "user", "content": prompt}],
-                },
-                timeout=25,
-            )
-            if resp.ok:
-                payload = resp.json()
-                plan = extract_json_object(payload["choices"][0]["message"]["content"])
-                mode = "openrouter"
-                model_used = payload.get("model") or model
-            else:
-                note = f"OpenRouter returned HTTP {resp.status_code}; used local grocery planner."
-        except Exception as exc:
-            note = f"OpenRouter unavailable ({exc}); used local grocery planner."
-    else:
-        note = "Generated locally. Add your free OpenRouter key in Sync & Profile for custom AI meal-prep plans."
-
-    if not plan or not plan.get("categories"):
-        plan = fallback_grocery_plan(profile)
-
-    return jsonify({"plan": plan, "mode": mode, "model_used": model_used, "note": note})
+    plan = build_grocery_plan(profile, diet_pref, [f["food_name"] for f in favs])
+    return jsonify({"plan": plan, "engine": "AuraFit Smart Grocery Planner"})
 
 
 # -------------------------
@@ -2939,12 +3014,49 @@ def join_challenge() -> Any:
 
 
 # -------------------------
-# Saved Recipe & Seed-Mix Builder
+# Professional Recipe Builder (Full CRUD & Unit Conversion)
 # -------------------------
 
+UNIT_WEIGHT_GRAMS = {
+    "g": 1.0,
+    "gram": 1.0,
+    "grams": 1.0,
+    "kg": 1000.0,
+    "ml": 1.0,
+    "l": 1000.0,
+    "liter": 1000.0,
+    "oz": 28.3495,
+    "tbsp": 15.0,
+    "tsp": 5.0,
+    "cup": 200.0,
+    "cups": 200.0,
+    "katori": 150.0,
+    "glass": 250.0,
+}
 
-def compute_recipe_totals(ingredients: list[dict[str, Any]], servings: int) -> dict[str, Any]:
-    """Sum macros and all 23 micronutrients across weighted ingredients and divide by servings."""
+
+def compute_ingredient_scale(ing: dict[str, Any]) -> float:
+    """Convert an ingredient's (amount, unit) or qty multiplier against its base serving_grams."""
+    if "amount" in ing and ing.get("unit"):
+        amt = max(0.0, float(ing.get("amount") or 0.0))
+        unit = str(ing.get("unit") or "serving").strip().lower()
+        base_g = max(
+            1.0,
+            float(ing.get("base_grams") or ing.get("serving_grams") or 100.0),
+        )
+        if unit in ("piece", "pieces", "pc", "pcs", "serving", "servings", "unit", "pack"):
+            return amt
+        grams_per_unit = UNIT_WEIGHT_GRAMS.get(unit)
+        if grams_per_unit is not None:
+            return (amt * grams_per_unit) / base_g
+        return amt
+    return max(0.0, float(ing.get("qty") or 1.0))
+
+
+def compute_recipe_nutrition(
+    ingredients: list[dict[str, Any]], servings: int
+) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
+    """Calculate total recipe nutrition, per-serving nutrition, and normalized stored ingredients."""
     div = max(1, servings)
     sums: dict[str, float] = {
         "calories": 0.0,
@@ -2954,21 +3066,98 @@ def compute_recipe_totals(ingredients: list[dict[str, Any]], servings: int) -> d
         "fiber_g": 0.0,
         **{col: 0.0 for col in db.MICRONUTRIENT_COLUMNS},
     }
+    normalized_ings: list[dict[str, Any]] = []
     for ing in ingredients:
-        qty = max(0.0, float(ing.get("qty") or 1.0))
-        for k in sums:
-            sums[k] += float(ing.get(k) or 0.0) * qty
+        scale = compute_ingredient_scale(ing)
+        base_g = max(1.0, float(ing.get("base_grams") or ing.get("serving_grams") or 100.0))
+        amount = float(ing.get("amount")) if "amount" in ing and ing.get("amount") is not None else round(scale * base_g, 1)
+        unit = str(ing.get("unit") or "g").strip() or "g"
 
+        ing_kcal = float(ing.get("calories") or 0.0)
+        ing_p = float(ing.get("protein_g") or 0.0)
+        ing_c = float(ing.get("carbs_g") or 0.0)
+        ing_f = float(ing.get("fat_g") or 0.0)
+        ing_fib = float(ing.get("fiber_g") or 0.0)
+
+        for k in sums:
+            sums[k] += float(ing.get(k) or 0.0) * scale
+
+        rec_ing: dict[str, Any] = {
+            "name": str(ing.get("name") or "Ingredient")[:80],
+            "serving": str(ing.get("serving") or f"{base_g:g}g")[:40],
+            "base_grams": round(base_g, 1),
+            "amount": round(amount, 2),
+            "unit": unit[:16],
+            "qty": round(scale, 4),
+            "calories": round(ing_kcal, 1),
+            "protein_g": round(ing_p, 1),
+            "carbs_g": round(ing_c, 1),
+            "fat_g": round(ing_f, 1),
+            "fiber_g": round(ing_fib, 1),
+            "sugar_g": round(float(ing.get("sugar_g") or 0.0), 1),
+            "scaled_calories": round(ing_kcal * scale),
+            "scaled_protein_g": round(ing_p * scale, 1),
+            "scaled_carbs_g": round(ing_c * scale, 1),
+            "scaled_fat_g": round(ing_f * scale, 1),
+            "scaled_fiber_g": round(ing_fib * scale, 1),
+            "scaled_sugar_g": round(float(ing.get("sugar_g") or 0.0) * scale, 1),
+        }
+        for col in db.MICRONUTRIENT_COLUMNS:
+            if col != "sugar_g":
+                val = float(ing.get(col) or 0.0)
+                if val:
+                    rec_ing[col] = round(val, 2)
+        normalized_ings.append(rec_ing)
+
+    total_nutrition: dict[str, Any] = {
+        "calories": int(round(sums["calories"])),
+        "protein_g": round(sums["protein_g"], 1),
+        "carbs_g": round(sums["carbs_g"], 1),
+        "fat_g": round(sums["fat_g"], 1),
+        "fiber_g": round(sums["fiber_g"], 1),
+        **{col: round(sums[col], 1) for col in db.MICRONUTRIENT_COLUMNS},
+    }
     per_serving: dict[str, Any] = {
         "calories": int(round(sums["calories"] / div)),
         "protein_g": round(sums["protein_g"] / div, 1),
         "carbs_g": round(sums["carbs_g"] / div, 1),
         "fat_g": round(sums["fat_g"] / div, 1),
         "fiber_g": round(sums["fiber_g"] / div, 1),
+        **{col: round(sums[col] / div, 1) for col in db.MICRONUTRIENT_COLUMNS},
     }
-    for col in db.MICRONUTRIENT_COLUMNS:
-        per_serving[col] = round(sums[col] / div, 1)
-    return per_serving
+    return total_nutrition, per_serving, normalized_ings
+
+
+def format_recipe_row(r: Any) -> dict[str, Any]:
+    ings = json.loads(r["ingredients_json"])
+    per_srv = json.loads(r["per_serving_json"])
+    raw_tot = r["total_nutrition_json"] if "total_nutrition_json" in r.keys() else "{}"
+    tot = json.loads(raw_tot) if raw_tot and raw_tot != "{}" else {
+        k: round(float(v or 0) * max(1, int(r["servings"])), 1)
+        for k, v in per_srv.items()
+        if isinstance(v, (int, float))
+    }
+    if "calories" in tot:
+        tot["calories"] = int(round(tot["calories"]))
+    return {
+        "id": r["id"],
+        "recipe_name": r["recipe_name"],
+        "description": r["description"] if "description" in r.keys() else "",
+        "cuisine": r["cuisine"] if "cuisine" in r.keys() else "indian",
+        "meal_type": r["meal_type"] if "meal_type" in r.keys() else "lunch",
+        "prep_minutes": int(r["prep_minutes"]) if "prep_minutes" in r.keys() else 10,
+        "cook_minutes": int(r["cook_minutes"]) if "cook_minutes" in r.keys() else 15,
+        "servings": int(r["servings"]),
+        "instructions": r["instructions"] if "instructions" in r.keys() else "",
+        "image_data": r["image_data"] if "image_data" in r.keys() else "",
+        "ingredients": ings,
+        "total_nutrition": tot,
+        "per_serving": per_srv,
+        "times_logged": int(r["times_logged"]) if "times_logged" in r.keys() else 0,
+        "total_servings_logged": float(r["total_servings_logged"]) if "total_servings_logged" in r.keys() else 0.0,
+        "created_at": r["created_at"],
+        "updated_at": r["updated_at"],
+    }
 
 
 @app.route("/api/recipes", methods=["GET", "POST"])
@@ -2977,21 +3166,23 @@ def recipes_endpoint() -> Any:
     user_id = g.user["user_id"]
     with db.get_conn() as conn:
         if request.method == "GET":
+            q = (request.args.get("q") or "").strip().lower()
+            cuisine_f = (request.args.get("cuisine") or "all").strip().lower()
             rows = conn.execute(
-                "SELECT * FROM saved_recipes WHERE user_id = ? ORDER BY id DESC",
+                "SELECT * FROM saved_recipes WHERE user_id = ? ORDER BY updated_at DESC, id DESC",
                 (user_id,),
             ).fetchall()
-            recipes = [
-                {
-                    "id": r["id"],
-                    "recipe_name": r["recipe_name"],
-                    "servings": r["servings"],
-                    "ingredients": json.loads(r["ingredients_json"]),
-                    "per_serving": json.loads(r["per_serving_json"]),
-                    "created_at": r["created_at"],
-                }
-                for r in rows
-            ]
+            recipes = [format_recipe_row(r) for r in rows]
+            if cuisine_f != "all":
+                recipes = [r for r in recipes if r["cuisine"].lower() == cuisine_f]
+            if q:
+                recipes = [
+                    r
+                    for r in recipes
+                    if q in r["recipe_name"].lower()
+                    or q in r["description"].lower()
+                    or any(q in str(i.get("name", "")).lower() for i in r["ingredients"])
+                ]
             return jsonify({"recipes": recipes})
 
         data = request.get_json(silent=True) or {}
@@ -3001,47 +3192,144 @@ def recipes_endpoint() -> Any:
         if not recipe_name or not isinstance(ingredients, list) or not ingredients:
             return jsonify({"error": "Recipe name and at least 1 ingredient are required"}), 400
 
-        per_serving = compute_recipe_totals(ingredients, servings)
-        compact_ings = [
-            {
-                "name": str(i.get("name") or "Ingredient")[:80],
-                "serving": str(i.get("serving") or "1 unit")[:40],
-                "qty": max(0.1, round(float(i.get("qty") or 1.0), 2)),
-                "calories": round(float(i.get("calories") or 0) * float(i.get("qty") or 1.0)),
-                "protein_g": round(float(i.get("protein_g") or 0) * float(i.get("qty") or 1.0), 1),
-            }
-            for i in ingredients
-        ]
+        total_nutr, per_serving, compact_ings = compute_recipe_nutrition(ingredients, servings)
         now_iso = db.utc_now_iso()
         cur = conn.execute(
             """
             INSERT INTO saved_recipes (
-                user_id, recipe_name, servings, ingredients_json, per_serving_json, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                user_id, recipe_name, description, cuisine, meal_type,
+                prep_minutes, cook_minutes, servings, instructions, image_data,
+                ingredients_json, total_nutrition_json, per_serving_json, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 user_id,
-                recipe_name[:100],
+                recipe_name[:120],
+                str(data.get("description") or "").strip()[:500],
+                str(data.get("cuisine") or "indian").strip().lower()[:40],
+                str(data.get("meal_type") or "lunch").strip().lower()[:30],
+                max(0, int(data.get("prep_minutes") or 0)),
+                max(0, int(data.get("cook_minutes") or 0)),
                 servings,
+                str(data.get("instructions") or "").strip()[:4000],
+                str(data.get("image_data") or "")[:300000],
                 json.dumps(compact_ings),
+                json.dumps(total_nutr),
                 json.dumps(per_serving),
                 now_iso,
                 now_iso,
             ),
         )
         conn.commit()
-        rid = cur.lastrowid
-    return jsonify(
-        {
-            "recipe": {
-                "id": rid,
-                "recipe_name": recipe_name[:100],
-                "servings": servings,
-                "ingredients": compact_ings,
-                "per_serving": per_serving,
-            }
-        }
-    ), 201
+        created = conn.execute("SELECT * FROM saved_recipes WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return jsonify({"recipe": format_recipe_row(created)}), 201
+
+
+@app.route("/api/recipes/<int:recipe_id>", methods=["PUT", "DELETE"])
+@require_auth
+def recipe_detail_endpoint(recipe_id: int) -> Any:
+    user_id = g.user["user_id"]
+    with db.get_conn() as conn:
+        if request.method == "DELETE":
+            cur = conn.execute(
+                "DELETE FROM saved_recipes WHERE id = ? AND user_id = ?",
+                (recipe_id, user_id),
+            )
+            conn.commit()
+            if cur.rowcount == 0:
+                return jsonify({"error": "Recipe not found"}), 404
+            return jsonify({"ok": True})
+
+        existing = conn.execute(
+            "SELECT * FROM saved_recipes WHERE id = ? AND user_id = ?",
+            (recipe_id, user_id),
+        ).fetchone()
+        if not existing:
+            return jsonify({"error": "Recipe not found"}), 404
+
+        data = request.get_json(silent=True) or {}
+        recipe_name = (data.get("recipe_name") or existing["recipe_name"]).strip()
+        ingredients = data.get("ingredients") if isinstance(data.get("ingredients"), list) else json.loads(existing["ingredients_json"])
+        servings = max(1, int(data.get("servings") or existing["servings"]))
+        if not recipe_name or not ingredients:
+            return jsonify({"error": "Recipe name and at least 1 ingredient are required"}), 400
+
+        total_nutr, per_serving, compact_ings = compute_recipe_nutrition(ingredients, servings)
+        now_iso = db.utc_now_iso()
+        conn.execute(
+            """
+            UPDATE saved_recipes SET
+                recipe_name = ?, description = ?, cuisine = ?, meal_type = ?,
+                prep_minutes = ?, cook_minutes = ?, servings = ?, instructions = ?,
+                image_data = ?, ingredients_json = ?, total_nutrition_json = ?,
+                per_serving_json = ?, updated_at = ?
+            WHERE id = ? AND user_id = ?
+            """,
+            (
+                recipe_name[:120],
+                str(data.get("description") if "description" in data else existing["description"]).strip()[:500],
+                str(data.get("cuisine") or existing["cuisine"]).strip().lower()[:40],
+                str(data.get("meal_type") or existing["meal_type"]).strip().lower()[:30],
+                max(0, int(data.get("prep_minutes") if "prep_minutes" in data else existing["prep_minutes"])),
+                max(0, int(data.get("cook_minutes") if "cook_minutes" in data else existing["cook_minutes"])),
+                servings,
+                str(data.get("instructions") if "instructions" in data else existing["instructions"]).strip()[:4000],
+                str(data.get("image_data") if "image_data" in data else existing["image_data"])[:300000],
+                json.dumps(compact_ings),
+                json.dumps(total_nutr),
+                json.dumps(per_serving),
+                now_iso,
+                recipe_id,
+                user_id,
+            ),
+        )
+        conn.commit()
+        updated = conn.execute("SELECT * FROM saved_recipes WHERE id = ?", (recipe_id,)).fetchone()
+    return jsonify({"recipe": format_recipe_row(updated)})
+
+
+@app.route("/api/recipes/<int:recipe_id>/duplicate", methods=["POST"])
+@require_auth
+def duplicate_recipe(recipe_id: int) -> Any:
+    user_id = g.user["user_id"]
+    with db.get_conn() as conn:
+        src = conn.execute(
+            "SELECT * FROM saved_recipes WHERE id = ? AND user_id = ?",
+            (recipe_id, user_id),
+        ).fetchone()
+        if not src:
+            return jsonify({"error": "Recipe not found"}), 404
+        now_iso = db.utc_now_iso()
+        copy_name = f"Copy of {src['recipe_name']}"[:120]
+        cur = conn.execute(
+            """
+            INSERT INTO saved_recipes (
+                user_id, recipe_name, description, cuisine, meal_type,
+                prep_minutes, cook_minutes, servings, instructions, image_data,
+                ingredients_json, total_nutrition_json, per_serving_json, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                user_id,
+                copy_name,
+                src["description"],
+                src["cuisine"],
+                src["meal_type"],
+                src["prep_minutes"],
+                src["cook_minutes"],
+                src["servings"],
+                src["instructions"],
+                src["image_data"],
+                src["ingredients_json"],
+                src["total_nutrition_json"],
+                src["per_serving_json"],
+                now_iso,
+                now_iso,
+            ),
+        )
+        conn.commit()
+        created = conn.execute("SELECT * FROM saved_recipes WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return jsonify({"recipe": format_recipe_row(created)}), 201
 
 
 @app.route("/api/recipes/<int:recipe_id>/log", methods=["POST"])
@@ -3049,8 +3337,8 @@ def recipes_endpoint() -> Any:
 def log_saved_recipe(recipe_id: int) -> Any:
     data = request.get_json(silent=True) or {}
     log_date = parse_iso_date(data.get("log_date"))
-    meal_type = data.get("meal_type", "snack")
-    mult = max(0.25, float(data.get("multiplier") or 1.0))
+    meal_type = data.get("meal_type", "lunch")
+    mult = max(0.25, float(data.get("servings_consumed") or data.get("multiplier") or 1.0))
 
     with db.get_conn() as conn:
         row = conn.execute(
@@ -3062,7 +3350,7 @@ def log_saved_recipe(recipe_id: int) -> Any:
         per = json.loads(row["per_serving_json"])
         payload: dict[str, Any] = {
             "food_name": row["recipe_name"],
-            "serving": f"{mult:g} serving(s)" if mult != 1.0 else "1 serving (recipe)",
+            "serving": f"{mult:g} serving" if mult == 1.0 else f"{mult:g} servings (recipe)",
             "calories": round(float(per.get("calories", 0)) * mult),
             "protein_g": round(float(per.get("protein_g", 0)) * mult, 1),
             "carbs_g": round(float(per.get("carbs_g", 0)) * mult, 1),
@@ -3075,23 +3363,19 @@ def log_saved_recipe(recipe_id: int) -> Any:
         new_id = insert_food_log_row(
             conn, g.user["user_id"], log_date, meal_type, payload, source_override="recipe"
         )
+        conn.execute(
+            """
+            UPDATE saved_recipes
+            SET times_logged = times_logged + 1,
+                total_servings_logged = ROUND(total_servings_logged + ?, 2),
+                updated_at = ?
+            WHERE id = ? AND user_id = ?
+            """,
+            (mult, db.utc_now_iso(), recipe_id, g.user["user_id"]),
+        )
         conn.commit()
         created = dict(conn.execute("SELECT * FROM food_logs WHERE id = ?", (new_id,)).fetchone())
     return jsonify({"food_log": created}), 201
-
-
-@app.route("/api/recipes/<int:recipe_id>", methods=["DELETE"])
-@require_auth
-def delete_recipe(recipe_id: int) -> Any:
-    with db.get_conn() as conn:
-        cur = conn.execute(
-            "DELETE FROM saved_recipes WHERE id = ? AND user_id = ?",
-            (recipe_id, g.user["user_id"]),
-        )
-        conn.commit()
-        if cur.rowcount == 0:
-            return jsonify({"error": "Recipe not found"}), 404
-    return jsonify({"ok": True})
 
 
 # -------------------------
@@ -3322,25 +3606,27 @@ def parse_semver_tuple(ver: str) -> tuple[int, int, int]:
 @app.route("/api/app/update-check", methods=["GET"])
 @require_auth
 def check_app_update() -> Any:
-    """Check GitHub Releases (mobile-latest) for newer AuraFit builds & ABI APKs."""
+    """Check GitHub Releases (latest tag) for newer AuraFit builds & ABI APKs."""
     client_version = (request.args.get("current_version") or APP_VERSION).strip()
     try:
         client_build = int(request.args.get("current_build") or APP_BUILD)
     except ValueError:
         client_build = APP_BUILD
 
+    fallback_tag = f"v{APP_VERSION}"
     fallback_assets = {
-        "universal": "https://github.com/rokan27/aurafit/releases/download/mobile-latest/AuraFit-universal.apk",
-        "arm64_v8a": "https://github.com/rokan27/aurafit/releases/download/mobile-latest/AuraFit-arm64-v8a.apk",
-        "armeabi_v7a": "https://github.com/rokan27/aurafit/releases/download/mobile-latest/AuraFit-armeabi-v7a.apk",
-        "x86_64": "https://github.com/rokan27/aurafit/releases/download/mobile-latest/AuraFit-x86_64.apk",
+        "universal": f"https://github.com/rokan27/aurafit/releases/download/{fallback_tag}/AuraFit-universal.apk",
+        "arm64_v8a": f"https://github.com/rokan27/aurafit/releases/download/{fallback_tag}/AuraFit-arm64-v8a.apk",
+        "armeabi_v7a": f"https://github.com/rokan27/aurafit/releases/download/{fallback_tag}/AuraFit-armeabi-v7a.apk",
+        "x86_64": f"https://github.com/rokan27/aurafit/releases/download/{fallback_tag}/AuraFit-x86_64.apk",
     }
+    fallback_release_url = "https://github.com/rokan27/aurafit/releases/latest"
 
     try:
         resp = requests.get(
             GITHUB_RELEASE_API,
             timeout=5.0,
-            headers={"Accept": "application/vnd.github+json", "User-Agent": "AuraFit-Updater/2.2"},
+            headers={"Accept": "application/vnd.github+json", "User-Agent": f"AuraFit-Updater/{APP_VERSION}"},
         )
         if not resp.ok:
             return jsonify(
@@ -3350,7 +3636,7 @@ def check_app_update() -> Any:
                     "latest_version": APP_VERSION,
                     "latest_build": APP_BUILD,
                     "update_available": False,
-                    "release_url": "https://github.com/rokan27/aurafit/releases/tag/mobile-latest",
+                    "release_url": fallback_release_url,
                     "release_notes": "Could not reach GitHub Releases right now.",
                     "assets": fallback_assets,
                 }
@@ -3384,7 +3670,7 @@ def check_app_update() -> Any:
             except (requests.RequestException, ValueError):
                 pass
         else:
-            m = re.search(r"v(\d+\.\d+\.\d+)", str(rel.get("name") or ""))
+            m = re.search(r"v?(\d+\.\d+\.\d+)", str(rel.get("tag_name") or rel.get("name") or ""))
             if m:
                 latest_version = m.group(1)
 
@@ -3400,7 +3686,7 @@ def check_app_update() -> Any:
                 "latest_build": latest_build,
                 "update_available": is_newer,
                 "published_at": rel.get("published_at") or "",
-                "release_url": rel.get("html_url") or "https://github.com/rokan27/aurafit/releases/tag/mobile-latest",
+                "release_url": rel.get("html_url") or fallback_release_url,
                 "release_notes": rel.get("body") or "",
                 "assets": assets_map,
             }
@@ -3414,7 +3700,7 @@ def check_app_update() -> Any:
                 "latest_build": APP_BUILD,
                 "update_available": False,
                 "offline": True,
-                "release_url": "https://github.com/rokan27/aurafit/releases/tag/mobile-latest",
+                "release_url": fallback_release_url,
                 "release_notes": "Offline — connect to the internet to check for updates.",
                 "assets": fallback_assets,
             }

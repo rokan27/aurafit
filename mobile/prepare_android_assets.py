@@ -21,7 +21,7 @@ def main() -> None:
     WWW_DIR.mkdir(parents=True, exist_ok=True)
     shutil.copytree(ROOT / "static", WWW_DIR / "static")
 
-    # Save curated foods JS bundle so offline Android search & logging has all 62 Indian & global foods
+    # Save curated foods JS bundle so offline Android search & logging has all curated Indian & international foods
     curated_js = f"window.AURAFIT_CURATED_FOODS = {json.dumps(db.CURATED_FOODS, ensure_ascii=False)};\n"
     (WWW_DIR / "curated-foods.js").write_text(curated_js, encoding="utf-8")
 

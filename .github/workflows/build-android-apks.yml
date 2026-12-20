@@ -62,11 +62,11 @@ jobs:
           g = Path("mobile/android/app/build.gradle").read_text(encoding="utf-8")
           ver = re.search(r"versionName\s+\"([^\"]+)\"", g).group(1)
           code = int(re.search(r"versionCode\s+(\d+)", g).group(1))
-          base = "https://github.com/rokan27/aurafit/releases/download/mobile-latest"
+          base = f"https://github.com/rokan27/aurafit/releases/download/v{ver}"
           Path("dist-apks/version.json").write_text(json.dumps({
               "version": ver,
               "version_code": code,
-              "tag": "mobile-latest",
+              "tag": f"v{ver}",
               "apks": {
                   "universal": f"{base}/AuraFit-universal.apk",
                   "arm64_v8a": f"{base}/AuraFit-arm64-v8a.apk",
@@ -89,13 +89,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           VER=$(python -c 'import json; print(json.load(open("dist-apks/version.json"))["version"])')
-          gh release delete mobile-latest -y || true
-          git push origin :refs/tags/mobile-latest || true
-          gh release create mobile-latest dist-apks/* \
-            --title "AuraFit Mobile APKs & Play Store Bundle (v${VER})" \
-            --notes "Ready-to-install Android APKs (Android 6.0+ / Material 3 + Offline Standalone Mode + Sync):
+          TAG="v${VER}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists — skipping duplicate creation to preserve immutable releases."
+          else
+            gh release create "$TAG" dist-apks/* \
+              --title "AuraFit v${VER} — Multi-ABI APKs & Web Redesign" \
+              --notes "Immutable versioned release for AuraFit ${TAG} (Web, Desktop & Android APKs):
           - **AuraFit-universal.apk** — Works on all Android devices (easiest choice)
           - **AuraFit-arm64-v8a.apk** — Modern 64-bit Android phones
           - **AuraFit-armeabi-v7a.apk** — 32-bit ARM Android phones
           - **AuraFit-x86_64.apk** — Android emulators / Chromebooks / Intel tablets
           - **AuraFit-PlayStore.aab** — Android App Bundle for Google Play Console"
+          fi
