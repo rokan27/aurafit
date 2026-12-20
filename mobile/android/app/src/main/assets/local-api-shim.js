@@ -332,20 +332,65 @@
       const sortBy = (url.searchParams.get("sort") || "indian_first").toLowerCase();
       const rem = Math.max(50, Number(url.searchParams.get("remaining_kcal") || 500));
 
-      let localMatches = (window.AURAFIT_CURATED_FOODS || []).filter((f) => {
-        if (cuisine !== "all" && (f.cuisine || "global") !== cuisine) return false;
-        if (region !== "all" && (f.region || "") !== region) return false;
-        if (foodGroup !== "all" && (f.food_group || "mains") !== foodGroup) return false;
+      const syn = {
+        panner: "paneer", panir: "paneer", paner: "paneer", pneer: "paneer",
+        sabji: "sabzi", subji: "sabzi", subzi: "sabzi", bhaji: "sabzi",
+        alu: "aloo", aaloo: "aloo", batata: "aloo", daal: "dal", dahl: "dal",
+        rotis: "roti", chapati: "roti", chapathi: "roti", phulka: "roti",
+        parantha: "paratha", parotta: "paratha", pratha: "paratha",
+        chawal: "rice", chaval: "rice", bhat: "rice", chhole: "chole",
+        curd: "dahi", yogurt: "dahi", doodh: "milk", dudh: "milk",
+        anda: "egg", ande: "egg", omelet: "omelette", murgh: "chicken",
+        murg: "chicken", chiken: "chicken", biriyani: "biryani", pau: "pav",
+        pao: "pav", khichadi: "khichdi", bhujiya: "bhujia", tea: "chai", kela: "banana"
+      };
+      const stop = new Set(["ki", "ka", "ke", "wali", "wala", "with", "and", "or", "in", "the", "of", "a", "an"]);
+      const tok = (txt) => (String(txt || "").toLowerCase().match(/[a-z0-9]+/g) || []).filter((w) => !stop.has(w)).map((w) => syn[w] || w);
+      const bigramSim = (a, b) => {
+        if (a === b) return 1;
+        if (a.length < 2 || b.length < 2) return 0;
+        const bg = (s) => { const m = new Map(); for (let i = 0; i < s.length - 1; i++) { const g = s.slice(i, i + 2); m.set(g, (m.get(g) || 0) + 1); } return m; };
+        const ma = bg(a), mb = bg(b);
+        let inter = 0;
+        ma.forEach((v, k) => { if (mb.has(k)) inter += Math.min(v, mb.get(k)); });
+        return (2 * inter) / ((a.length - 1) + (b.length - 1));
+      };
+      const qTokens = tok(q);
+      const scoreFood = (f) => {
+        if (!qTokens.length) return 1;
         const nm = (f.name || f.food_name || "").toLowerCase();
-        const grp = (f.food_group || "").toLowerCase();
-        const reg = (f.region || "").replace(/_/g, " ").toLowerCase();
-        const srv = (f.serving || "").toLowerCase();
-        return !q || nm.includes(q) || grp.includes(q) || reg.includes(q) || srv.includes(q);
-      }).map((f) => ({
-        ...f,
-        name: f.name || f.food_name,
-        source: f.cuisine === "indian" ? (f.region ? f.region.replace(/_/g, " ") : "indian_db") : "curated",
-      }));
+        if (q && nm.includes(q)) return 100;
+        const hayTokens = tok(`${nm} ${f.food_group || ""} ${(f.region || "").replace(/_/g, " ")} ${f.serving || ""}`);
+        let sc = 0, mCnt = 0;
+        for (const qt of qTokens) {
+          if (hayTokens.some((ht) => ht.includes(qt))) { sc += 35; mCnt++; }
+          else {
+            const best = hayTokens.reduce((mx, ht) => Math.max(mx, bigramSim(qt, ht)), 0);
+            if (best >= 0.58) { sc += best * 28; mCnt++; }
+          }
+        }
+        if (mCnt === qTokens.length) sc += 35;
+        return sc;
+      };
+
+      const filterLocal = (allowGlobal) => (window.AURAFIT_CURATED_FOODS || []).map((f) => {
+        if (!allowGlobal && cuisine !== "all" && (f.cuisine || "global") !== cuisine) return null;
+        if (!allowGlobal && region !== "all" && (f.region || "") !== region) return null;
+        if (foodGroup !== "all" && (f.food_group || "mains") !== foodGroup) return null;
+        const rel = scoreFood(f);
+        if (qTokens.length && rel <= 0) return null;
+        return {
+          ...f,
+          name: f.name || f.food_name,
+          _rel: rel,
+          source: f.cuisine === "indian" ? (f.region ? f.region.replace(/_/g, " ") : "indian_db") : "curated",
+        };
+      }).filter(Boolean);
+
+      let localMatches = filterLocal(false);
+      if (!localMatches.length && qTokens.length) {
+        localMatches = filterLocal(true);
+      }
 
       let remoteMatches = [];
       if (q.length >= 2 && navigator.onLine !== false) {
@@ -377,9 +422,10 @@
       } else if (sortBy === "name_asc") {
         combined.sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
       } else {
-        combined.sort((a, b) => ((a.cuisine === "indian" ? 0 : 1) - (b.cuisine === "indian" ? 0 : 1)) || (Number(b.protein_g || 0) - Number(a.protein_g || 0)));
+        combined.sort((a, b) => (Number(b._rel || 0) - Number(a._rel || 0)) || ((a.cuisine === "indian" ? 0 : 1) - (b.cuisine === "indian" ? 0 : 1)) || (Number(b.protein_g || 0) - Number(a.protein_g || 0)));
       }
-      return jsonRes({ results: combined.slice(0, 24), source: remoteMatches.length ? "hybrid_in" : "curated" });
+      const cleaned = combined.slice(0, 24).map(({ _rel, ...rest }) => rest);
+      return jsonRes({ results: cleaned, source: remoteMatches.length ? "hybrid_in" : "curated" });
     }
 
     if (path.startsWith("/api/foods/barcode/")) {
@@ -544,13 +590,18 @@
         const dayW = st.wearables.find((w) => w.user_id === uid && w.log_date === dStr) || {};
         heatmap.push({ date: dStr, calories: kcal, steps: dayW.steps || 0, level: kcal > 1400 ? 3 : kcal > 500 ? 2 : kcal > 0 ? 1 : 0 });
       }
+      let streakDays = 0;
+      for (let i = heatmap.length - 1; i >= 0; i--) {
+        if (heatmap[i].calories > 0) streakDays++;
+        else if (i < heatmap.length - 1) break;
+      }
       return jsonRes({
         selected_date: selDate,
         profile: { ...prof, ...calcBmi(prof.height_cm, prof.weight_kg), has_openrouter_key: false },
         totals, week_totals: totals,
         meal_calories: { day: dayMeals, week: dayMeals },
         micronutrients, exceeded_limits, foods, favorites: foods.filter((f) => f.is_favorite),
-        metrics, wearable, timeline, heatmap,
+        metrics, wearable, timeline, heatmap, streak_days: streakDays,
         devices: [{ device_name: auth.sess.device_name, platform: "android", last_seen: auth.sess.last_seen, is_current: 1 }],
         nutrient_recommendations: []
       });
@@ -677,8 +728,8 @@
     }
 
     if (path === "/api/app/update-check") {
-      const curVer = url.searchParams.get("current_version") || (window.AuraFitNative?.getAppVersion?.() || "2.3.0");
-      const curBuild = Number(url.searchParams.get("current_build") || (window.AuraFitNative?.getAppVersionCode?.() || 13));
+      const curVer = url.searchParams.get("current_version") || (window.AuraFitNative?.getAppVersion?.() || "2.4.0");
+      const curBuild = Number(url.searchParams.get("current_build") || (window.AuraFitNative?.getAppVersionCode?.() || 14));
       const parseVer = (v) => String(v || "0.0.0").split(".").map((n) => parseInt(n, 10) || 0);
       const isHigher = (a, b) => {
         const pa = parseVer(a), pb = parseVer(b);

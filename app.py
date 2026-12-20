@@ -13,6 +13,7 @@ import secrets
 import socket
 from collections import defaultdict, deque
 from datetime import date, datetime, timedelta, timezone
+from difflib import SequenceMatcher
 from functools import wraps
 from pathlib import Path
 from typing import Any, Callable
@@ -54,8 +55,8 @@ _AUTH_RATE_BUCKETS: dict[str, deque[float]] = defaultdict(deque)
 AUTH_RATE_WINDOW_SEC = 300
 AUTH_RATE_MAX_ATTEMPTS = 20
 SESSION_TTL_DAYS = 30
-APP_VERSION = "2.3.0"
-APP_BUILD = 13
+APP_VERSION = "2.4.0"
+APP_BUILD = 14
 GITHUB_RELEASE_API = "https://api.github.com/repos/rokan27/aurafit/releases/tags/mobile-latest"
 
 
@@ -1218,6 +1219,89 @@ def build_off_food_item(
     }
 
 
+_SEARCH_SYNONYMS = {
+    "panner": "paneer",
+    "panir": "paneer",
+    "paner": "paneer",
+    "pneer": "paneer",
+    "sabji": "sabzi",
+    "subji": "sabzi",
+    "subzi": "sabzi",
+    "bhaji": "sabzi",
+    "alu": "aloo",
+    "aaloo": "aloo",
+    "batata": "aloo",
+    "daal": "dal",
+    "dahl": "dal",
+    "roti": "roti",
+    "rotis": "roti",
+    "chapati": "roti",
+    "chapathi": "roti",
+    "phulka": "roti",
+    "parantha": "paratha",
+    "parotta": "paratha",
+    "pratha": "paratha",
+    "chawal": "rice",
+    "chaval": "rice",
+    "bhat": "rice",
+    "chhole": "chole",
+    "dahi": "dahi",
+    "curd": "dahi",
+    "yogurt": "dahi",
+    "doodh": "milk",
+    "dudh": "milk",
+    "anda": "egg",
+    "ande": "egg",
+    "omelet": "omelette",
+    "murgh": "chicken",
+    "murg": "chicken",
+    "chiken": "chicken",
+    "biriyani": "biryani",
+    "pau": "pav",
+    "pao": "pav",
+    "khichadi": "khichdi",
+    "bhujiya": "bhujia",
+    "chai": "chai",
+    "tea": "chai",
+    "kela": "banana",
+}
+_SEARCH_STOPWORDS = {"ki", "ka", "ke", "wali", "wala", "with", "and", "or", "in", "the", "of", "a", "an"}
+
+
+def normalize_search_tokens(text: str) -> list[str]:
+    words = re.findall(r"[a-z0-9]+", (text or "").lower())
+    out: list[str] = []
+    for w in words:
+        if w in _SEARCH_STOPWORDS:
+            continue
+        out.append(_SEARCH_SYNONYMS.get(w, w))
+    return out
+
+
+def score_food_match(item: dict[str, Any], q_tokens: list[str], raw_q: str) -> float:
+    if not q_tokens:
+        return 1.0
+    name_l = item["name"].lower()
+    hay = f"{name_l} {item.get('food_group', '')} {item.get('region', '').replace('_', ' ')} {item.get('serving', '').lower()}"
+    hay_tokens = normalize_search_tokens(hay)
+    if raw_q and raw_q in name_l:
+        return 100.0
+    score = 0.0
+    matched = 0
+    for qt in q_tokens:
+        if any(qt in ht for ht in hay_tokens):
+            score += 35.0
+            matched += 1
+        else:
+            best_sim = max((SequenceMatcher(None, qt, ht).ratio() for ht in hay_tokens), default=0.0)
+            if best_sim >= 0.68:
+                score += best_sim * 28.0
+                matched += 1
+    if matched == len(q_tokens):
+        score += 35.0
+    return score
+
+
 @app.route("/api/foods/search", methods=["GET"])
 @require_auth
 def search_foods() -> Any:
@@ -1229,23 +1313,27 @@ def search_foods() -> Any:
     provider = (request.args.get("provider") or "in").strip().lower()
 
     q_lower = query.lower()
-    local_matches: list[dict[str, Any]] = []
-    for item in db.CURATED_FOODS:
-        if cuisine != "all" and item.get("cuisine", "global") != cuisine:
-            continue
-        if region != "all" and item.get("region", "") != region:
-            continue
-        if food_group != "all" and item.get("food_group", "mains") != food_group:
-            continue
-        if (
-            q_lower
-            and q_lower not in item["name"].lower()
-            and q_lower not in item.get("food_group", "").lower()
-            and q_lower not in item.get("region", "").replace("_", " ").lower()
-        ):
-            continue
-        src_lbl = item.get("region", "indian").replace("_", " ") if item.get("cuisine") == "indian" else "curated"
-        local_matches.append({**item, "source": src_lbl})
+    q_tokens = normalize_search_tokens(query)
+
+    def run_local_filter(allow_global_fallback: bool = False) -> list[dict[str, Any]]:
+        matches: list[dict[str, Any]] = []
+        for item in db.CURATED_FOODS:
+            if not allow_global_fallback and cuisine != "all" and item.get("cuisine", "global") != cuisine:
+                continue
+            if not allow_global_fallback and region != "all" and item.get("region", "") != region:
+                continue
+            if food_group != "all" and item.get("food_group", "mains") != food_group:
+                continue
+            rel = score_food_match(item, q_tokens, q_lower)
+            if q_tokens and rel <= 0:
+                continue
+            src_lbl = item.get("region", "indian").replace("_", " ") if item.get("cuisine") == "indian" else "curated"
+            matches.append({**item, "source": src_lbl, "_rel": rel})
+        return matches
+
+    local_matches = run_local_filter(False)
+    if not local_matches and q_tokens:
+        local_matches = run_local_filter(True)
 
     remote_matches: list[dict[str, Any]] = []
     if len(query) >= 2 and request.args.get("online", "1") == "1":
@@ -1291,7 +1379,15 @@ def search_foods() -> Any:
     elif sort_by == "name_asc":
         combined.sort(key=lambda x: str(x.get("name") or "").lower())
     else:
-        combined.sort(key=lambda x: (0 if x.get("cuisine") == "indian" else 1, -float(x.get("protein_g") or 0)))
+        combined.sort(
+            key=lambda x: (
+                -float(x.get("_rel", 0)),
+                0 if x.get("cuisine") == "indian" else 1,
+                -float(x.get("protein_g") or 0),
+            )
+        )
+    for item in combined:
+        item.pop("_rel", None)
 
     return jsonify(
         {

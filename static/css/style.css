@@ -582,7 +582,7 @@ input:focus, select:focus, textarea:focus {
 /* Food Logging */
 .today-lower {
   display: grid;
-  grid-template-columns: 1.05fr 1fr;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
   gap: 1rem;
   align-items: start;
 }
@@ -1904,6 +1904,46 @@ html[data-theme="dark"] .badge-pill.danger {
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
+}
+
+.meal-slot-head > div:first-child {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  white-space: nowrap;
+}
+
+.main-content,
+.view-section,
+.card,
+.bento-grid-top > *,
+.today-lower > *,
+.sync-grid > *,
+.nutrition-top-grid > * {
+  min-width: 0;
+}
+
+.bento-grid-top {
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.food-filter-bar {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+@media (max-width: 640px) {
+  .food-filter-bar {
+    grid-template-columns: 1fr;
+  }
+  .search-bar-row {
+    grid-template-columns: 1fr 1fr;
+  }
+  .search-bar-row select,
+  .search-bar-row input {
+    grid-column: span 2;
+  }
 }
 
 .meal-slot-title {

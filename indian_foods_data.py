@@ -90,6 +90,7 @@ REGIONAL_INDIAN_FOODS: list[dict[str, Any]] = [
     _dish("Paneer Butter Masala", "punjabi", "mains", "1 katori (200g)", 380, 13.8, 15.0, 29.5, 2.2, sod=640, calc=325, chol=58, sat=15.0, sug=6.5),
     _dish("Malai Kofta (2 koftas)", "north_indian", "mains", "1 bowl (220g)", 415, 9.8, 26.0, 30.5, 3.2, sod=660, calc=165, chol=52, sat=13.5, sug=6.2),
     _dish("Aloo Gobi (Dry Sabzi)", "north_indian", "mains", "1 katori (150g)", 165, 3.6, 20.5, 7.6, 4.2, sod=360, vit_c=32, pot=420),
+    _dish("Aloo Ki Sabzi (Tamatar Aloo Tari)", "north_indian", "mains", "1 katori (180g)", 170, 3.2, 24.0, 6.8, 3.8, sod=410, vit_c=19, pot=430),
     _dish("Aloo Matar Gravy", "north_indian", "mains", "1 katori (180g)", 180, 4.5, 24.0, 7.2, 4.5, sod=430, vit_c=18, pot=390),
     _dish("Jeera Aloo", "north_indian", "mains", "1 katori (150g)", 195, 3.1, 27.0, 8.2, 3.2, sod=340, vit_c=16, pot=450),
     _dish("Baingan Bharta", "north_indian", "mains", "1 katori (160g)", 150, 3.0, 14.0, 9.2, 5.1, sod=390, pot=360, vit_c=8),

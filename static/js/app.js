@@ -391,7 +391,7 @@
     $("#stat-food-kcal").textContent = totals.calories;
     $("#stat-burn-kcal").textContent = `+${activeBurn}`;
     $("#stat-net-kcal").textContent = netIntake;
-    $("#streak-badge").textContent = `${streak_days}d streak`;
+    $("#streak-badge").textContent = `${streak_days ?? 0}d streak`;
     if ($("#eq-goal-kcal")) $("#eq-goal-kcal").textContent = profile.daily_calories;
     if ($("#eq-food-kcal")) $("#eq-food-kcal").textContent = totals.calories;
     if ($("#eq-burn-kcal")) $("#eq-burn-kcal").textContent = activeBurn;
@@ -901,10 +901,41 @@
 
   let selectedRegion = "all";
   let foodSearchDebounce = null;
+  let foodSearchCtrl = null;
+
+  function renderFoodSearchList(wrap, results) {
+    if (!results.length) {
+      wrap.innerHTML = `<p class="muted">No matches found. Try broader words (e.g. "aloo", "paneer", "dal") or "+ Add Custom Food".</p>`;
+      return;
+    }
+    wrap.innerHTML = results
+      .map(
+        (item, idx) => `
+      <div class="food-result-item">
+        <div>
+          <strong>${escapeHtml(item.name || item.food_name)}</strong>
+          <div class="food-meta num">${escapeHtml(item.serving)} · ${item.calories} kcal · P ${item.protein_g}g · C ${item.carbs_g}g · F ${item.fat_g}g${item.caffeine_mg ? ` · Caf ${item.caffeine_mg}mg` : ""}${item.vitamin_c_mg ? ` · VitC ${item.vitamin_c_mg}mg` : ""} · <em>${escapeHtml(item.source || "curated")}</em></div>
+        </div>
+        <button type="button" class="btn btn-outline btn-xs" data-add-idx="${idx}">+ Add</button>
+      </div>`
+      )
+      .join("");
+    wrap.querySelectorAll("[data-add-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const item = results[Number(btn.dataset.addIdx)];
+        openPortionModal(item);
+      });
+    });
+  }
 
   async function loadSearchFoods(query) {
     const wrap = $("#food-search-results");
-    wrap.innerHTML = `<p class="muted">Searching Indian regional &amp; global foods...</p>`;
+    if (foodSearchCtrl) {
+      try { foodSearchCtrl.abort(); } catch {}
+    }
+    foodSearchCtrl = new AbortController();
+    const signal = foodSearchCtrl.signal;
+
     const cuisine = $("#food-cuisine-filter")?.value || "indian";
     const group = $("#food-group-filter")?.value || "all";
     const sort = $("#food-sort-select")?.value || "indian_first";
@@ -912,7 +943,7 @@
       const remKcal = state.dashboard
         ? Math.max(100, state.dashboard.profile.daily_calories + (state.dashboard.wearable?.active_calories || 0) - state.dashboard.totals.calories)
         : 500;
-      const params = new URLSearchParams({
+      const baseParams = {
         q: query,
         cuisine,
         region: selectedRegion,
@@ -920,32 +951,29 @@
         sort,
         provider: "in",
         remaining_kcal: String(remKcal),
-      });
-      const data = await api(`/api/foods/search?${params.toString()}`);
-      const results = Array.isArray(data?.results) ? data.results : (Array.isArray(data?.items) ? data.items : []);
-      if (!results.length) {
-        wrap.innerHTML = `<p class="muted">No matches found. Try "+ Custom" to add your own.</p>`;
-        return;
+      };
+
+      // Stage 1: Instant local + Hinglish/fuzzy search (no network lag)
+      const fastParams = new URLSearchParams({ ...baseParams, online: "0" });
+      const fastRes = await api(`/api/foods/search?${fastParams.toString()}`, { signal });
+      const fastList = Array.isArray(fastRes?.results) ? fastRes.results : [];
+      if (fastList.length || !query || query.length < 2) {
+        renderFoodSearchList(wrap, fastList);
+      } else {
+        wrap.innerHTML = `<p class="muted">Searching live database for "${escapeHtml(query)}"...</p>`;
       }
-      wrap.innerHTML = results
-        .map(
-          (item, idx) => `
-        <div class="food-result-item">
-          <div>
-            <strong>${escapeHtml(item.name || item.food_name)}</strong>
-            <div class="food-meta num">${escapeHtml(item.serving)} · ${item.calories} kcal · P ${item.protein_g}g · C ${item.carbs_g}g · F ${item.fat_g}g${item.caffeine_mg ? ` · Caf ${item.caffeine_mg}mg` : ""}${item.vitamin_c_mg ? ` · VitC ${item.vitamin_c_mg}mg` : ""} · <em>${escapeHtml(item.source || "curated")}</em></div>
-          </div>
-          <button type="button" class="btn btn-outline btn-xs" data-add-idx="${idx}">+ Add</button>
-        </div>`
-        )
-        .join("");
-      wrap.querySelectorAll("[data-add-idx]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const item = results[Number(btn.dataset.addIdx)];
-          openPortionModal(item);
-        });
-      });
+
+      // Stage 2: Enrich silently with live Open Food Facts results when query >= 2 chars
+      if (query && query.length >= 2) {
+        const liveParams = new URLSearchParams({ ...baseParams, online: "1" });
+        const liveRes = await api(`/api/foods/search?${liveParams.toString()}`, { signal });
+        const liveList = Array.isArray(liveRes?.results) ? liveRes.results : [];
+        if (liveList.length >= fastList.length) {
+          renderFoodSearchList(wrap, liveList);
+        }
+      }
     } catch (err) {
+      if (err.name === "AbortError") return;
       wrap.innerHTML = `<p class="error-text">${escapeHtml(err.message)}</p>`;
     }
   }
@@ -2527,6 +2555,9 @@
       } catch {}
     }, 12000);
     setInterval(() => triggerCoachNotification(false), 3600000);
+    setInterval(() => {
+      if (state.dashboard?.profile) renderFastingStatus(state.dashboard.profile);
+    }, 30000);
   }
 
   // -------------------------
@@ -2692,8 +2723,8 @@
   // In-App Update Check & Auto Download
   // -------------------------
 
-  const CLIENT_APP_VERSION = "2.3.0";
-  const CLIENT_APP_BUILD = 13;
+  const CLIENT_APP_VERSION = "2.4.0";
+  const CLIENT_APP_BUILD = 14;
   let latestUpdateInfo = null;
 
   function getInstalledVersionInfo() {
