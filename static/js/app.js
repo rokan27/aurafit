@@ -6,8 +6,8 @@
 
   const TOKEN_KEY = "aurafit_session_token";
   const PREFS_CACHE_KEY = "fitnetics_preferences_v5";
-  const CLIENT_APP_VERSION = "5.0.1";
-  const CLIENT_APP_BUILD = 19;
+  const CLIENT_APP_VERSION = "5.1.0";
+  const CLIENT_APP_BUILD = 20;
 
   const UNIT_GRAMS = {
     g: 1,
@@ -25,6 +25,8 @@
   const DEFAULT_PREFS = {
     theme_mode: "system",
     color_palette: "sage",
+    logo_style: "sage",
+    logo_mode: "auto",
     sidebar_collapsed: false,
     compact_mode: false,
     show_equation_bar: true,
@@ -122,6 +124,13 @@
     const effectiveTheme = palette === "oled" ? "dark" : resolveTheme(p.theme_mode);
     document.documentElement.setAttribute("data-palette", palette);
     document.documentElement.setAttribute("data-theme", effectiveTheme);
+
+    const logoStyle = ["sage", "paper", "cream", "oled"].includes(p.logo_style) ? p.logo_style : "sage";
+    const logoMode = ["auto", "light", "dark"].includes(p.logo_mode) ? p.logo_mode : "auto";
+    if (window.FitNeticsLogos) {
+      window.FitNeticsLogos.applyBrandLogos(logoStyle, logoMode, effectiveTheme);
+    }
+
     if (window.AuraFitNative?.setStatusBarTheme) {
       window.AuraFitNative.setStatusBarTheme(effectiveTheme === "dark");
     }
@@ -143,6 +152,8 @@
     // Sync Settings form & Palette Sheet controls
     $$("[data-pref-palette]").forEach((b) => b.classList.toggle("active", b.dataset.prefPalette === palette));
     $$("[data-pref-theme]").forEach((b) => b.classList.toggle("active", b.dataset.prefTheme === p.theme_mode));
+    $$("[data-logo-style]").forEach((b) => b.classList.toggle("active", b.dataset.logoStyle === logoStyle));
+    $$("[data-logo-mode]").forEach((b) => b.classList.toggle("active", b.dataset.logoMode === logoMode));
     $$("[data-pref-units]").forEach((b) => b.classList.toggle("active", b.dataset.prefUnits === p.unit_system));
     $$("[data-pref-calmode]").forEach((b) => b.classList.toggle("active", b.dataset.prefCalmode === p.calorie_display));
     $$("[data-pref-macromode]").forEach((b) => b.classList.toggle("active", b.dataset.prefMacromode === p.macro_display_mode));
@@ -524,6 +535,26 @@
     }
   }
 
+  function animateNumericText(el, nextNum, fmtFn) {
+    if (!el) return;
+    const prevNum = Number(el.dataset.animVal);
+    el.dataset.animVal = String(nextNum);
+    if (!Number.isFinite(prevNum) || prevNum === nextNum || window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) {
+      el.textContent = fmtFn ? fmtFn(nextNum) : String(nextNum);
+      return;
+    }
+    const start = performance.now();
+    const dur = 360;
+    const step = (now) => {
+      const t = Math.min(1, (now - start) / dur);
+      const ease = 1 - Math.pow(1 - t, 3);
+      const cur = Math.round(prevNum + (nextNum - prevNum) * ease);
+      el.textContent = fmtFn ? fmtFn(cur) : String(cur);
+      if (t < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+
   function renderDashboard(data) {
     const p = data.profile;
     const t = data.totals;
@@ -534,10 +565,10 @@
 
     // Equation & Calorie Ring
     if ($("#eq-goal")) $("#eq-goal").textContent = p.daily_calories;
-    if ($("#eq-food")) $("#eq-food").textContent = consumed;
-    if ($("#eq-exercise")) $("#eq-exercise").textContent = burned;
+    animateNumericText($("#eq-food"), consumed, (v) => String(v));
+    animateNumericText($("#eq-exercise"), burned, (v) => String(v));
     if ($("#eq-remaining")) {
-      $("#eq-remaining").textContent = `${remaining} kcal`;
+      animateNumericText($("#eq-remaining"), remaining, (v) => `${v} kcal`);
       $("#eq-remaining").style.color = remaining < 0 ? "var(--danger)" : "var(--accent)";
     }
 
@@ -545,7 +576,7 @@
       $("#cal-card-heading").textContent = state.prefs.calorie_display === "consumed" ? "Calories Consumed" : "Remaining Calories";
     }
     if ($("#streak-pill")) $("#streak-pill").textContent = `${data.streak_days || 0}-day streak`;
-    if ($("#cal-consumed")) $("#cal-consumed").textContent = `${consumed} kcal`;
+    animateNumericText($("#cal-consumed"), consumed, (v) => `${v} kcal`);
     if ($("#cal-burned")) $("#cal-burned").textContent = `+${burned} kcal`;
     if ($("#cal-target")) $("#cal-target").textContent = `${p.daily_calories} kcal`;
     AuraCharts.renderCalorieRing($("#calorie-ring"), remaining, p.daily_calories, consumed, burned, state.prefs.calorie_display);
@@ -582,9 +613,9 @@
       $("#hero-greeting-meta").textContent = `${String(p.dietary_preference || "omnivore").replace(/_/g, " ")} plan · ${p.daily_calories} kcal goal · ${remaining >= 0 ? `${remaining} left` : `${Math.abs(remaining)} over`}${alg}`;
     }
     if ($("#hero-card-kcal-title")) {
-      $("#hero-card-kcal-title").textContent = state.prefs.calorie_display === "consumed"
-        ? `${consumed.toLocaleString()} kcal eaten`
-        : remaining >= 0 ? `${remaining.toLocaleString()} kcal left` : `${Math.abs(remaining).toLocaleString()} kcal over`;
+      const targetVal = state.prefs.calorie_display === "consumed" ? consumed : Math.abs(remaining);
+      const tailTxt = state.prefs.calorie_display === "consumed" ? "kcal eaten" : (remaining >= 0 ? "kcal left" : "kcal over");
+      animateNumericText($("#hero-card-kcal-title"), targetVal, (v) => `${v.toLocaleString()} ${tailTxt}`);
     }
     if ($("#hero-card-kcal-sub")) {
       $("#hero-card-kcal-sub").textContent = `${consumed} logged · ${t.protein_g || 0}g protein · ${(data.foods || []).length} items`;
@@ -2205,10 +2236,31 @@
 
     const tl = (data.timeline || []).slice(-7);
     const key = state.sparkMetric === "burn" ? "active_calories" : state.sparkMetric === "steps" ? "steps" : state.sparkMetric === "weight" ? "weight_kg" : "calories_in";
+    const unitTag = state.sparkMetric === "steps" ? "steps" : state.sparkMetric === "weight" ? (state.prefs.unit_system === "imperial" ? "lb" : "kg") : "kcal";
     const vals = tl.map((d) => Number(d[key] || 0));
     const selIdx = tl.findIndex((d) => d.date === state.selectedDate);
+    const activeIdx = selIdx >= 0 ? selIdx : Math.max(0, tl.length - 1);
+    const setReadout = (idx, v, dt) => {
+      if ($("#spark-hover-readout")) {
+        const displayV = state.sparkMetric === "weight" && state.prefs.unit_system === "imperial" ? (v * 2.20462).toFixed(1) : v;
+        $("#spark-hover-readout").textContent = `${dt || state.selectedDate} · ${displayV} ${unitTag}`;
+      }
+    };
+    if (tl[activeIdx]) setReadout(activeIdx, vals[activeIdx] || 0, tl[activeIdx].date);
     if (AuraCharts.renderMiniSparkline) {
-      AuraCharts.renderMiniSparkline($("#mini-sparkline-box"), vals, selIdx >= 0 ? selIdx : tl.length - 1);
+      AuraCharts.renderMiniSparkline(
+        $("#mini-sparkline-box"),
+        vals,
+        activeIdx,
+        tl.map((d) => d.date),
+        (i, v, dt) => setReadout(i, v, dt),
+        (i, dt) => {
+          if (!dt) return;
+          state.selectedDate = dt;
+          if ($("#date-picker")) $("#date-picker").value = dt;
+          loadDashboard();
+        }
+      );
     }
     const dayEl = $("#spark-weekdays");
     if (dayEl && tl.length) {
@@ -2451,7 +2503,12 @@
     // Vibe Selector & Sparkline Metrics
     $$(".vibe-pill").forEach((b) => {
       b.addEventListener("click", async () => {
-        $$(".vibe-pill").forEach((x) => x.classList.toggle("active", x === b));
+        $$(".vibe-pill").forEach((x) => {
+          x.classList.toggle("active", x === b);
+          x.classList.remove("pulse-bump");
+        });
+        void b.offsetWidth;
+        b.classList.add("pulse-bump");
         await api("/api/metrics", { method: "PUT", body: JSON.stringify({ log_date: state.selectedDate, mood: b.dataset.vibe }) });
         if (state.dashboard?.metrics) state.dashboard.metrics.mood = b.dataset.vibe;
         showToast(`Today's vibe: ${b.textContent}`);
@@ -2524,6 +2581,12 @@
     // Water & Fasting
     $$("[data-water-add]").forEach((b) => {
       b.addEventListener("click", async () => {
+        const lbl = $("#water-label");
+        if (lbl) {
+          lbl.classList.remove("pulse-bump");
+          void lbl.offsetWidth;
+          lbl.classList.add("pulse-bump");
+        }
         await api("/api/metrics", { method: "PUT", body: JSON.stringify({ log_date: state.selectedDate, add_water_ml: Number(b.dataset.waterAdd) }) });
         loadDashboard(true);
       });
@@ -2852,6 +2915,16 @@
       const patch = { theme_mode: mode };
       if (mode === "light" && state.prefs.color_palette === "oled") patch.color_palette = "paper";
       persistPreferences(patch);
+    }));
+    $$("[data-logo-style]").forEach((b) => b.addEventListener("click", () => {
+      const style = b.dataset.logoStyle;
+      persistPreferences({ logo_style: style });
+      showToast(`Logo set to ${style.toUpperCase()}`);
+    }));
+    $$("[data-logo-mode]").forEach((b) => b.addEventListener("click", () => {
+      const mode = b.dataset.logoMode;
+      persistPreferences({ logo_mode: mode });
+      showToast(`Logo look: ${mode.toUpperCase()}`);
     }));
     $$("[data-pref-units]").forEach((b) => b.addEventListener("click", () => persistPreferences({ unit_system: b.dataset.prefUnits })));
     $$("[data-pref-calmode]").forEach((b) => b.addEventListener("click", () => persistPreferences({ calorie_display: b.dataset.prefCalmode })));

@@ -1,6 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <rect width="128" height="128" rx="30" fill="#18261e"/>
-  <circle cx="64" cy="64" r="38" fill="none" stroke="#2c4437" stroke-width="10"/>
-  <circle cx="64" cy="64" r="38" fill="none" stroke="#52b788" stroke-width="10" stroke-linecap="round" stroke-dasharray="178 240" transform="rotate(-90 64 64)"/>
-  <text x="64" y="75" text-anchor="middle" fill="#ffffff" font-family="Georgia, serif" font-size="38" font-weight="700">F</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <rect width="512" height="512" rx="116" fill="#18261E"/>
+  <circle cx="256" cy="256" r="190" fill="none" stroke="#253B2E" stroke-width="4"/>
+  <path d="M 134 378 A 172 172 0 1 1 392 152" fill="none" stroke="#52B788" stroke-width="14" stroke-linecap="round"/>
+  <rect x="174" y="138" width="44" height="236" rx="22" fill="#FFFFFF"/>
+  <path d="M 196 138 H 332 C 344 138 352 146 352 158 C 352 172 340 182 324 182 H 196 Z" fill="#FFFFFF"/>
+  <path d="M 196 238 H 286 C 304 238 318 250 318 262 C 318 274 304 282 286 282 H 196 Z" fill="#52B788"/>
+  <path d="M 358 316 L 366 340 L 390 348 L 366 356 L 358 380 L 350 356 L 326 348 L 350 340 Z" fill="#95D5B2"/>
 </svg>

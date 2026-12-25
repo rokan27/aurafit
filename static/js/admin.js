@@ -40,6 +40,11 @@
   function applyTheme(t) {
     document.documentElement.setAttribute("data-theme", t);
     localStorage.setItem("aurafit_admin_theme", t);
+    if (window.FitNeticsLogos) {
+      let prefs = {};
+      try { prefs = JSON.parse(localStorage.getItem("fitnetics_preferences_v5") || "{}"); } catch {}
+      window.FitNeticsLogos.applyBrandLogos(prefs.logo_style || "sage", prefs.logo_mode || "auto", t);
+    }
   }
 
   async function checkAccessAndBoot() {

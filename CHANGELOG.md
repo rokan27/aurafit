@@ -2,6 +2,12 @@
 
 All notable changes across immutable versioned releases.
 
+## [5.1.0] - 2026-12-25 (Build 20)
+### Added & Improved
+- **Selectable Dual-Mode Brand Logos (4 Styles × Light/Dark/Auto):** Users can switch between `Sage`, `Paper`, `Cream`, and `OLED` FitNetics emblems in Light, Dark, or Auto brightness inside both **Themes & Hub** and **Settings -> Appearance** (syncing live across header, sidebar, `/admin`, and browser favicon).
+- **Dynamic Animations & Interactive Sparkline:** Smooth tab view slide-ins, spring modal transitions, animated SVG Calorie Ring sweep, smooth numeric count-ups on calorie metrics, and interactive 7-Day Sparkline point hover readouts + click-to-jump.
+- **Android Adaptive & Density Launcher Icons:** Updated Android vector `ic_launcher_fg.xml` / `ic_launcher_bg.xml` and `mipmap-*` PNGs to the FitNetics Sage Monogram.
+
 ## [5.0.1] - 2026-12-25 (Build 19)
 ### Added & Changed
 - **Minimal Food Search Bar:** Removed cluttered cuisine/category/sort dropdowns, regional filter pills, and partial-keystroke recent search chips for a cleaner DayMark food search experience.

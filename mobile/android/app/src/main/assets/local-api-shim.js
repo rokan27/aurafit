@@ -6,6 +6,8 @@
   const DEFAULT_PREFS = {
     theme_mode: "system",
     color_palette: "sage",
+    logo_style: "sage",
+    logo_mode: "auto",
     sidebar_collapsed: false,
     compact_mode: false,
     show_equation_bar: true,
@@ -737,8 +739,8 @@
     if (path === "/api/app/update-event") return jsonRes({ ok: true });
 
     if (path === "/api/app/update-check") {
-      const curVer = url.searchParams.get("current_version") || "5.0.1";
-      const curBuild = Number(url.searchParams.get("current_build") || 19);
+      const curVer = url.searchParams.get("current_version") || "5.1.0";
+      const curBuild = Number(url.searchParams.get("current_build") || 20);
       const channel = url.searchParams.get("channel") || "direct_apk";
       const platform = url.searchParams.get("platform") || "android";
       if (channel === "play_store") {

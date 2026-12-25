@@ -460,16 +460,23 @@ input:focus, select:focus, textarea:focus {
 }
 
 .brand-mark {
-  width: 34px;
-  height: 34px;
-  border-radius: 9px;
-  background: var(--accent);
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: transparent;
   color: var(--accent-fg);
   font-weight: 700;
   font-size: 1.05rem;
   display: grid;
   place-items: center;
   flex-shrink: 0;
+  overflow: hidden;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.brand-mark svg {
+  width: 100%;
+  height: 100%;
+  display: block;
 }
 
 .brand-name-text {
@@ -2307,4 +2314,120 @@ body.compact-mode .card {
   .palette-sheet-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.4rem; }
   .palette-swatch-card { padding: 0.65rem 0.25rem; font-size: 0.74rem; }
   .share-stats-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* -------------------------
+   v5.1: Selectable Dual-Mode Logo Picker & Dynamic Animations
+------------------------- */
+.logo-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.55rem;
+}
+.logo-choice-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.68rem 0.35rem;
+  border-radius: 16px;
+  border: 2px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+}
+.logo-choice-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--border-strong);
+}
+.logo-choice-card.active {
+  border-color: var(--pill-active-bg);
+  background: var(--surface);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.logo-thumb-box {
+  width: 42px;
+  height: 42px;
+  border-radius: 11px;
+  overflow: hidden;
+  display: block;
+}
+.logo-thumb-box svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+@keyframes viewSlideIn {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes backdropFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes sheetSpringIn {
+  from { opacity: 0; transform: translateY(14px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes logoPop {
+  0% { transform: scale(0.84) rotate(-6deg); }
+  65% { transform: scale(1.08) rotate(2deg); }
+  100% { transform: scale(1) rotate(0deg); }
+}
+@keyframes pulseBump {
+  0% { transform: scale(1); }
+  50% { transform: scale(1.06); }
+  100% { transform: scale(1); }
+}
+
+.view-section.active {
+  animation: viewSlideIn 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.modal-backdrop:not(.hidden) {
+  animation: backdropFadeIn 0.18s ease-out;
+}
+.modal-backdrop:not(.hidden) .modal-card {
+  animation: sheetSpringIn 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.dropdown-menu:not(.hidden) {
+  animation: sheetSpringIn 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.logo-pop {
+  animation: logoPop 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.pulse-bump {
+  animation: pulseBump 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.progress-fill {
+  transition: width 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.btn, .tool-tile, .vibe-pill, .palette-swatch-card, .logo-choice-card, .hub-action-row, .spark-metric-chip {
+  transition: transform 0.15s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.btn:active:not(:disabled),
+.tool-tile:active,
+.vibe-pill:active,
+.palette-swatch-card:active,
+.logo-choice-card:active,
+.hub-action-row:active,
+.spark-metric-chip:active {
+  transform: scale(0.97);
+}
+
+.spark-hit-dot {
+  cursor: pointer;
+  transition: r 0.15s ease, opacity 0.15s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }

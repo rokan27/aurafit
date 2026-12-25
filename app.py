@@ -57,8 +57,8 @@ _AUTH_RATE_BUCKETS: dict[str, deque[float]] = defaultdict(deque)
 AUTH_RATE_WINDOW_SEC = 300
 AUTH_RATE_MAX_ATTEMPTS = 20
 SESSION_TTL_DAYS = 30
-APP_VERSION = "5.0.1"
-APP_BUILD = 19
+APP_VERSION = "5.1.0"
+APP_BUILD = 20
 GITHUB_RELEASE_API = "https://api.github.com/repos/rokan27/aurafit/releases/latest"
 
 ROLE_HIERARCHY = {
@@ -97,6 +97,8 @@ def get_app_setting(conn: Any, key: str, default: Any = None) -> Any:
 DEFAULT_PREFERENCES: dict[str, Any] = {
     "theme_mode": "system",
     "color_palette": "sage",
+    "logo_style": "sage",
+    "logo_mode": "auto",
     "sidebar_collapsed": False,
     "compact_mode": False,
     "show_equation_bar": True,
@@ -131,6 +133,10 @@ def normalize_preferences(raw: Any) -> dict[str, Any]:
         out["theme_mode"] = parsed["theme_mode"]
     if parsed.get("color_palette") in ("paper", "cream", "oled", "sage"):
         out["color_palette"] = parsed["color_palette"]
+    if parsed.get("logo_style") in ("sage", "paper", "cream", "oled"):
+        out["logo_style"] = parsed["logo_style"]
+    if parsed.get("logo_mode") in ("auto", "light", "dark"):
+        out["logo_mode"] = parsed["logo_mode"]
     if parsed.get("unit_system") in ("metric", "imperial"):
         out["unit_system"] = parsed["unit_system"]
     if parsed.get("calorie_display") in ("remaining", "consumed"):

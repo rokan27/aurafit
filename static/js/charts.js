@@ -19,14 +19,14 @@ const AuraCharts = (() => {
     };
   }
 
-  function renderMiniSparkline(container, values = [], activeIdx = -1) {
+  function renderMiniSparkline(container, values = [], activeIdx = -1, labels = [], onHover = null, onClick = null) {
     if (!container) return;
     const p = getPalette();
     const pts = values.length ? values : [0, 0, 0, 0, 0, 0, 0];
     const w = 320;
-    const h = 68;
-    const padX = 12;
-    const padY = 12;
+    const h = 72;
+    const padX = 14;
+    const padY = 14;
     const maxV = Math.max(100, ...pts);
     const minV = Math.min(0, ...pts);
     const span = Math.max(1, maxV - minV);
@@ -45,20 +45,39 @@ const AuraCharts = (() => {
     const areaD = `${d} L ${coords[coords.length - 1][0]} ${h - 2} L ${coords[0][0]} ${h - 2} Z`;
     const hi = activeIdx >= 0 && activeIdx < coords.length ? activeIdx : coords.length - 1;
     const [ax, ay] = coords[hi];
+    const hitDots = coords
+      .map(([cx, cy], i) => `<circle class="spark-hit-dot" data-sp-i="${i}" cx="${cx}" cy="${cy}" r="${i === hi ? 5 : 10}" fill="${i === hi ? p.text : "transparent"}" stroke="${i === hi ? p.track : "transparent"}" stroke-width="2" />`)
+      .join("");
+
     container.innerHTML = `
       <svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" preserveAspectRatio="none" role="img" aria-label="7-day trend curve">
         <defs>
           <linearGradient id="fn-spark-grad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="${p.accent}" stop-opacity="0.18" />
+            <stop offset="0%" stop-color="${p.accent}" stop-opacity="0.22" />
             <stop offset="100%" stop-color="${p.accent}" stop-opacity="0" />
           </linearGradient>
         </defs>
         <path d="${areaD}" fill="url(#fn-spark-grad)" />
-        <path d="${d}" fill="none" stroke="${p.text}" stroke-width="2.2" stroke-linecap="round" />
-        <line x1="${ax}" y1="${ay}" x2="${ax}" y2="${h - 4}" stroke="${p.muted}" stroke-dasharray="2 3" stroke-width="1.4" />
-        <circle cx="${ax}" cy="${ay}" r="4.5" fill="${p.text}" stroke="${p.track}" stroke-width="2" />
+        <path d="${d}" fill="none" stroke="${p.text}" stroke-width="2.3" stroke-linecap="round" />
+        <line id="spark-guide-line" x1="${ax}" y1="${ay}" x2="${ax}" y2="${h - 4}" stroke="${p.muted}" stroke-dasharray="2 3" stroke-width="1.4" />
+        ${hitDots}
       </svg>
     `;
+    container.querySelectorAll("[data-sp-i]").forEach((dot) => {
+      const idx = Number(dot.dataset.spI);
+      dot.addEventListener("mouseenter", () => {
+        const guide = container.querySelector("#spark-guide-line");
+        if (guide) {
+          guide.setAttribute("x1", coords[idx][0]);
+          guide.setAttribute("x2", coords[idx][0]);
+          guide.setAttribute("y1", coords[idx][1]);
+        }
+        if (typeof onHover === "function") onHover(idx, pts[idx], labels[idx] || "");
+      });
+      dot.addEventListener("click", () => {
+        if (typeof onClick === "function") onClick(idx, labels[idx] || "");
+      });
+    });
   }
 
   function renderCalorieRing(container, remaining, target, consumed, burned, calMode = "remaining") {
@@ -78,13 +97,15 @@ const AuraCharts = (() => {
       <svg viewBox="0 0 140 140" width="136" height="136" role="img" aria-label="Calorie balance ring">
         <circle cx="70" cy="70" r="${r}" fill="none" stroke="${p.track}" stroke-width="11" />
         <circle
+          class="cal-ring-arc"
           cx="70" cy="70" r="${r}"
           fill="none"
           stroke="${strokeColor}"
           stroke-width="11"
           stroke-linecap="round"
-          stroke-dasharray="${dash.toFixed(1)} ${circ.toFixed(1)}"
+          stroke-dasharray="0 ${circ.toFixed(1)}"
           transform="rotate(-90 70 70)"
+          style="transition: stroke-dasharray 0.72s cubic-bezier(0.22, 1, 0.36, 1);"
         />
         <text x="70" y="65" text-anchor="middle" fill="${p.text}" font-size="22" font-weight="700">
           ${centerVal}
@@ -94,6 +115,12 @@ const AuraCharts = (() => {
         </text>
       </svg>
     `;
+    const arc = container.querySelector(".cal-ring-arc");
+    if (arc) {
+      requestAnimationFrame(() => {
+        arc.setAttribute("stroke-dasharray", `${dash.toFixed(1)} ${circ.toFixed(1)}`);
+      });
+    }
   }
 
   function destroyChart(key) {
