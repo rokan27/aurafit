@@ -6,8 +6,8 @@
 
   const TOKEN_KEY = "aurafit_session_token";
   const PREFS_CACHE_KEY = "fitnetics_preferences_v5";
-  const CLIENT_APP_VERSION = "5.0.0";
-  const CLIENT_APP_BUILD = 18;
+  const CLIENT_APP_VERSION = "5.0.1";
+  const CLIENT_APP_BUILD = 19;
 
   const UNIT_GRAMS = {
     g: 1,
@@ -830,9 +830,6 @@
     const foodGroup = $("#food-group-filter")?.value || "all";
     const sortBy = $("#food-sort-select")?.value || "relevance";
 
-    // Toggle visibility of Indian sub-regions bar naturally when Relevant
-    $("#region-pills-bar")?.classList.toggle("hidden", cuisine !== "all" && cuisine !== "indian");
-
     if (q.length >= 2) {
       resultsEl.innerHTML = `<p class="muted">Searching global &amp; regional databases...</p>`;
     }
@@ -843,7 +840,8 @@
       region: activeRegion,
       food_group: foodGroup,
       sort: sortBy,
-      provider: cuisine === "indian" ? "in" : "world",
+      provider: "world",
+      save_recent: includeOnline ? "1" : "0",
       online: includeOnline && q.length >= 2 && state.prefs.online_search_enabled ? "1" : "0",
       remaining_kcal: String(Math.max(150, (state.dashboard?.profile?.daily_calories || 2200) - (state.dashboard?.totals?.calories || 0))),
     });

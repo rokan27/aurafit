@@ -518,59 +518,6 @@
               <p class="muted" id="barcode-cam-status">Point camera at a packaged barcode or enter digits manually.</p>
             </div>
 
-            <div class="filter-toolbar">
-              <select id="food-cuisine-filter" aria-label="Cuisine filter">
-                <option value="all">All Cuisines (Global + Indian)</option>
-                <option value="indian">Indian Dishes &amp; Regional</option>
-                <option value="chinese">Chinese</option>
-                <option value="italian">Italian</option>
-                <option value="mexican">Mexican</option>
-                <option value="japanese">Japanese</option>
-                <option value="korean">Korean</option>
-                <option value="fast_food">Fast Food &amp; Cafe</option>
-                <option value="bakery">Bakery &amp; Breads</option>
-                <option value="beverages">Beverages</option>
-                <option value="produce">Fruits &amp; Vegetables</option>
-                <option value="ingredients">Raw Ingredients &amp; Staples</option>
-                <option value="packaged">Packaged Brands</option>
-              </select>
-              <select id="food-group-filter" aria-label="Category filter">
-                <option value="all">All Categories</option>
-                <option value="mains">Mains &amp; Bowls</option>
-                <option value="breakfast">Breakfast</option>
-                <option value="protein">High Protein</option>
-                <option value="snacks">Snacks &amp; Street</option>
-                <option value="beverages">Drinks &amp; Coffee</option>
-                <option value="bakery">Bakery</option>
-                <option value="produce">Fruits &amp; Veg</option>
-                <option value="seeds">Seeds &amp; Nuts</option>
-                <option value="ingredients">Raw Ingredients</option>
-                <option value="sweets">Sweets &amp; Desserts</option>
-              </select>
-              <select id="food-sort-select" aria-label="Sort results">
-                <option value="relevance">Sort: Best Match</option>
-                <option value="indian_first">Sort: Indian First</option>
-                <option value="fits_remaining">Fits Remaining Macros</option>
-                <option value="protein_desc">Sort: Highest Protein</option>
-                <option value="calories_asc">Sort: Lowest Calories</option>
-                <option value="name_asc">Sort: A to Z</option>
-              </select>
-            </div>
-
-            <div id="region-pills-bar" class="region-pills-bar" aria-label="Indian Regional Filters">
-              <button type="button" class="region-pill active" data-region="all">All Regions</button>
-              <button type="button" class="region-pill" data-region="north_indian">North Indian</button>
-              <button type="button" class="region-pill" data-region="south_indian">South Indian</button>
-              <button type="button" class="region-pill" data-region="punjabi">Punjabi</button>
-              <button type="button" class="region-pill" data-region="maharashtrian">Maharashtrian</button>
-              <button type="button" class="region-pill" data-region="gujarati">Gujarati</button>
-              <button type="button" class="region-pill" data-region="bengali">Bengali</button>
-              <button type="button" class="region-pill" data-region="rajasthani">Rajasthani</button>
-              <button type="button" class="region-pill" data-region="street">Street &amp; Chaat</button>
-              <button type="button" class="region-pill" data-region="sweets">Sweets</button>
-              <button type="button" class="region-pill" data-region="packaged">Amul &amp; Brands</button>
-            </div>
-
             <!-- Custom Food Form -->
             <div id="custom-food-panel" class="custom-food-panel hidden">
               <input id="custom-name" type="text" placeholder="Food name (e.g. Homemade Protein Shake)" />
@@ -598,8 +545,7 @@
               <button id="save-custom-food-btn" type="button" class="btn btn-primary btn-sm">Add Entry</button>
             </div>
 
-            <!-- Dynamic Quick Strips: Recent Searches, Frequent Foods, Saved Recipes, Favorites -->
-            <div id="recent-searches-strip" class="favorites-strip"></div>
+            <!-- Quick Strips: Saved Recipes, Favorites & Frequent Foods -->
             <div id="saved-recipes-strip" class="favorites-strip"></div>
             <div id="favorites-strip" class="favorites-strip"></div>
             <div id="frequent-foods-strip" class="favorites-strip"></div>
@@ -1431,7 +1377,7 @@
                 <button type="button" id="check-update-btn" class="btn btn-outline btn-xs">Check Updates</button>
                 <button type="button" id="download-update-btn" class="btn btn-primary btn-xs hidden">Install Update</button>
               </div>
-              <p class="muted" id="update-status-text" style="margin-top:0.5rem;">Version check ready <span id="app-version-pill" class="badge-pill">v5.0.0</span></p>
+              <p class="muted" id="update-status-text" style="margin-top:0.5rem;">Version check ready <span id="app-version-pill" class="badge-pill">v5.0.1</span></p>
               <div id="update-progress-wrap" class="progress-wrap hidden" style="margin-top:0.4rem;">
                 <div class="progress-track"><div id="update-progress-fill" class="progress-fill protein" style="width:0%"></div></div>
                 <span class="muted num" id="update-progress-label">0%</span>

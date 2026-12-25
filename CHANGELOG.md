@@ -2,6 +2,11 @@
 
 All notable changes across immutable versioned releases.
 
+## [5.0.1] - 2026-12-25 (Build 19)
+### Added & Changed
+- **Minimal Food Search Bar:** Removed cluttered cuisine/category/sort dropdowns, regional filter pills, and partial-keystroke recent search chips for a cleaner DayMark food search experience.
+- **Optional FatSecret OAuth 2.0 Backend Integration:** Added server-side FatSecret Platform API (`FATSECRET_CLIENT_ID` / `FATSECRET_CLIENT_SECRET` via `.env`) alongside Curated DB, USDA, and Open Food Facts.
+
 ## [5.0.0] - 2026-12-25 (Build 18)
 ### Added & Changed
 - **Rebranded App to FitNetics:** Updated consumer UI, standalone `/admin` console, `/privacy` page, desktop launcher, PWA manifest/icons, Android launcher label (`FitNetics`), and release artifacts (`FitNetics-PlayStore.aab`, `FitNetics-*.apk`).

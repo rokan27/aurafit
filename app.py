@@ -11,6 +11,7 @@ import random
 import re
 import secrets
 import socket
+import time
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
@@ -56,8 +57,8 @@ _AUTH_RATE_BUCKETS: dict[str, deque[float]] = defaultdict(deque)
 AUTH_RATE_WINDOW_SEC = 300
 AUTH_RATE_MAX_ATTEMPTS = 20
 SESSION_TTL_DAYS = 30
-APP_VERSION = "5.0.0"
-APP_BUILD = 18
+APP_VERSION = "5.0.1"
+APP_BUILD = 19
 GITHUB_RELEASE_API = "https://api.github.com/repos/rokan27/aurafit/releases/latest"
 
 ROLE_HIERARCHY = {
@@ -1980,6 +1981,127 @@ def fetch_usda_foods(query_text: str) -> list[dict[str, Any]]:
         return []
 
 
+_FATSECRET_TOKEN_CACHE: dict[str, Any] = {"token": "", "expires_at": 0.0, "last_error": ""}
+
+
+def get_fatsecret_token() -> str:
+    """Fetch & cache OAuth 2.0 Client Credentials token from FatSecret if configured in .env."""
+    cid = os.environ.get("FATSECRET_CLIENT_ID", "").strip()
+    csec = os.environ.get("FATSECRET_CLIENT_SECRET", "").strip()
+    if not cid or not csec:
+        return ""
+    now_ts = time.time()
+    if _FATSECRET_TOKEN_CACHE["token"] and now_ts < _FATSECRET_TOKEN_CACHE["expires_at"] - 60:
+        return _FATSECRET_TOKEN_CACHE["token"]
+    try:
+        r = requests.post(
+            "https://oauth.fatsecret.com/connect/token",
+            data={"grant_type": "client_credentials", "scope": "basic"},
+            auth=(cid, csec),
+            timeout=4.0,
+        )
+        if not r.ok:
+            _FATSECRET_TOKEN_CACHE["last_error"] = f"HTTP {r.status_code}"
+            return ""
+        payload = r.json()
+        tok = str(payload.get("access_token") or "")
+        exp = float(payload.get("expires_in") or 3600)
+        if tok:
+            _FATSECRET_TOKEN_CACHE["token"] = tok
+            _FATSECRET_TOKEN_CACHE["expires_at"] = now_ts + exp
+            _FATSECRET_TOKEN_CACHE["last_error"] = ""
+        return tok
+    except requests.RequestException as exc:
+        _FATSECRET_TOKEN_CACHE["last_error"] = str(exc)
+        return ""
+
+
+def parse_fatsecret_description(desc: str) -> dict[str, Any] | None:
+    """Parse FatSecret food_description like 'Per 100g - Calories: 265kcal | Fat: 20.80g | Carbs: 1.20g | Protein: 18.30g'."""
+    m_kcal = re.search(r"Calories:\s*([\d.]+)\s*kcal", desc, re.IGNORECASE)
+    if not m_kcal:
+        return None
+    m_fat = re.search(r"Fat:\s*([\d.]+)\s*g", desc, re.IGNORECASE)
+    m_carb = re.search(r"Carbs:\s*([\d.]+)\s*g", desc, re.IGNORECASE)
+    m_prot = re.search(r"Protein:\s*([\d.]+)\s*g", desc, re.IGNORECASE)
+    srv = desc.split(" - ")[0].strip() if " - " in desc else "1 serving"
+    srv = re.sub(r"^Per\s+", "", srv, flags=re.IGNORECASE).strip() or "1 serving"
+    m_g = re.search(r"([\d.]+)\s*(g|ml|oz)\b", srv, re.IGNORECASE)
+    srv_g = float(m_g.group(1)) * (28.3495 if m_g.group(2).lower() == "oz" else 1.0) if m_g else 100.0
+    return {
+        "serving": srv,
+        "serving_grams": max(1, int(round(srv_g))),
+        "calories": int(round(float(m_kcal.group(1)))),
+        "protein_g": round(float(m_prot.group(1)), 1) if m_prot else 0.0,
+        "carbs_g": round(float(m_carb.group(1)), 1) if m_carb else 0.0,
+        "fat_g": round(float(m_fat.group(1)), 1) if m_fat else 0.0,
+    }
+
+
+def fetch_fatsecret_foods(query_text: str) -> list[dict[str, Any]]:
+    """Query FatSecret Platform API server-side when configured & IP-whitelisted."""
+    tok = get_fatsecret_token()
+    if not tok:
+        return []
+    try:
+        resp = requests.get(
+            "https://platform.fatsecret.com/rest/server.api",
+            params={
+                "method": "foods.search",
+                "search_expression": query_text,
+                "format": "json",
+                "max_results": "8",
+            },
+            headers={"Authorization": f"Bearer {tok}", "User-Agent": "FitNetics-App/5.0"},
+            timeout=3.8,
+        )
+        if not resp.ok:
+            _FATSECRET_TOKEN_CACHE["last_error"] = f"HTTP {resp.status_code}"
+            return []
+        data = resp.json()
+        if isinstance(data.get("error"), dict):
+            _FATSECRET_TOKEN_CACHE["last_error"] = str(data["error"].get("message") or data["error"])
+            return []
+        foods_raw = (data.get("foods") or {}).get("food") or []
+        if isinstance(foods_raw, dict):
+            foods_raw = [foods_raw]
+        out: list[dict[str, Any]] = []
+        for f in foods_raw:
+            parsed = parse_fatsecret_description(str(f.get("food_description") or ""))
+            if not parsed:
+                continue
+            brand = str(f.get("brand_name") or "").strip()
+            name = str(f.get("food_name") or "").strip()
+            if not name:
+                continue
+            label = f"{name} ({brand})" if brand and brand.lower() not in name.lower() else name
+            out.append(
+                {
+                    "name": label,
+                    "serving": parsed["serving"],
+                    "serving_grams": parsed["serving_grams"],
+                    "cuisine": "fatsecret",
+                    "food_group": "packaged" if brand else "mains",
+                    "calories": parsed["calories"],
+                    "protein_g": parsed["protein_g"],
+                    "carbs_g": parsed["carbs_g"],
+                    "fat_g": parsed["fat_g"],
+                    "fiber_g": 0.0,
+                    "sugar_g": 0.0,
+                    "source": "fatsecret",
+                    "verification": "usda_reference",
+                    "verification_label": "FatSecret API",
+                    "verified": False,
+                    "_rel": 27.0,
+                }
+            )
+        _FATSECRET_TOKEN_CACHE["last_error"] = ""
+        return out
+    except requests.RequestException as exc:
+        _FATSECRET_TOKEN_CACHE["last_error"] = str(exc)
+        return []
+
+
 def fetch_off_foods(query_text: str, off_host: str) -> list[dict[str, Any]]:
     """Query Open Food Facts India/World search API."""
     try:
@@ -2024,7 +2146,7 @@ def search_foods() -> Any:
         prof_row = conn.execute("SELECT preferences_json, dietary_preference, allergies FROM profiles WHERE user_id = ?", (user_id,)).fetchone()
         user_prefs = normalize_preferences(prof_row["preferences_json"] if prof_row else "{}")
         user_allergies = [a.strip().lower() for a in str(prof_row["allergies"] if prof_row else "").split(",") if a.strip()]
-        if len(query) >= 2:
+        if len(query) >= 2 and request.args.get("save_recent") == "1":
             conn.execute(
                 """
                 INSERT INTO recent_searches (user_id, query, searched_at)
@@ -2073,9 +2195,11 @@ def search_foods() -> Any:
     allow_online = request.args.get("online", "1") == "1" and user_prefs.get("online_search_enabled", True)
     if len(ext_query) >= 2 and allow_online:
         off_host = "in.openfoodfacts.org" if (provider == "in" or cuisine == "indian") else "world.openfoodfacts.org"
-        with ThreadPoolExecutor(max_workers=2) as pool:
+        with ThreadPoolExecutor(max_workers=3) as pool:
             f_usda = pool.submit(fetch_usda_foods, ext_query)
             f_off = pool.submit(fetch_off_foods, ext_query, off_host)
+            f_fs = pool.submit(fetch_fatsecret_foods, ext_query)
+            remote_matches.extend(f_fs.result())
             remote_matches.extend(f_usda.result())
             remote_matches.extend(f_off.result())
 
