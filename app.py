@@ -1,4 +1,4 @@
-"""AuraFit Flask backend: auth, multi-device sync, global+Indian nutrition search, recipe builder & analytics."""
+"""FitNetics Flask backend: auth, multi-device sync, global+Indian nutrition search, recipe builder & analytics."""
 
 from __future__ import annotations
 
@@ -56,8 +56,8 @@ _AUTH_RATE_BUCKETS: dict[str, deque[float]] = defaultdict(deque)
 AUTH_RATE_WINDOW_SEC = 300
 AUTH_RATE_MAX_ATTEMPTS = 20
 SESSION_TTL_DAYS = 30
-APP_VERSION = "4.0.0"
-APP_BUILD = 17
+APP_VERSION = "5.0.0"
+APP_BUILD = 18
 GITHUB_RELEASE_API = "https://api.github.com/repos/rokan27/aurafit/releases/latest"
 
 ROLE_HIERARCHY = {
@@ -95,10 +95,14 @@ def get_app_setting(conn: Any, key: str, default: Any = None) -> Any:
 
 DEFAULT_PREFERENCES: dict[str, Any] = {
     "theme_mode": "system",
+    "color_palette": "sage",
     "sidebar_collapsed": False,
     "compact_mode": False,
     "show_equation_bar": True,
     "show_favorites_strip": True,
+    "show_hero_deck": True,
+    "show_vibe_strip": True,
+    "show_tools_grid": True,
     "unit_system": "metric",
     "calorie_display": "remaining",
     "macro_display_mode": "grams",
@@ -124,6 +128,8 @@ def normalize_preferences(raw: Any) -> dict[str, Any]:
     out = dict(DEFAULT_PREFERENCES)
     if parsed.get("theme_mode") in ("light", "dark", "system"):
         out["theme_mode"] = parsed["theme_mode"]
+    if parsed.get("color_palette") in ("paper", "cream", "oled", "sage"):
+        out["color_palette"] = parsed["color_palette"]
     if parsed.get("unit_system") in ("metric", "imperial"):
         out["unit_system"] = parsed["unit_system"]
     if parsed.get("calorie_display") in ("remaining", "consumed"):
@@ -135,6 +141,9 @@ def normalize_preferences(raw: Any) -> dict[str, Any]:
         "compact_mode",
         "show_equation_bar",
         "show_favorites_strip",
+        "show_hero_deck",
+        "show_vibe_strip",
+        "show_tools_grid",
         "fasting_enabled",
         "hydration_reminders",
         "online_search_enabled",
@@ -308,7 +317,7 @@ def detect_platform(user_agent: str, explicit_platform: str | None) -> str:
     if explicit_platform in ("web", "android", "desktop"):
         return explicit_platform
     ua = user_agent.lower()
-    if "electron" in ua or "aurafit-desktop" in ua:
+    if "electron" in ua or "aurafit-desktop" in ua or "fitnetics-desktop" in ua:
         return "desktop"
     if "android" in ua or "mobile" in ua:
         return "android"
@@ -350,7 +359,7 @@ def sanitize_profile(row: dict[str, Any]) -> dict[str, Any]:
 
 @app.route("/")
 def index() -> Any:
-    """Serve main AuraFit single-page app."""
+    """Serve main FitNetics single-page app."""
     return render_template("index.html")
 
 
@@ -451,7 +460,7 @@ def register() -> Any:
         platform = detect_platform(
             request.headers.get("User-Agent", ""), data.get("platform")
         )
-        device_name = (data.get("device_name") or f"AuraFit {platform.title()}").strip()[:60]
+        device_name = (data.get("device_name") or f"FitNetics {platform.title()}").strip()[:60]
         conn.execute(
             "INSERT INTO sessions (token, user_id, device_name, platform, mfa_verified, last_seen, created_at) VALUES (?, ?, ?, ?, 1, ?, ?)",
             (token, user_id, device_name, platform, now_iso, now_iso),
@@ -484,7 +493,7 @@ def register() -> Any:
 
 @app.route("/api/auth/guest", methods=["POST"])
 def guest_signin() -> Any:
-    """Create a temporary 24-hour guest account so anyone can try AuraFit cleanly."""
+    """Create a temporary 24-hour guest account so anyone can try FitNetics cleanly."""
     if not check_auth_rate_limit("guest"):
         return jsonify({"error": "Too many guest sessions requested. Please wait."}), 429
     data = request.get_json(silent=True) or {}
@@ -674,7 +683,7 @@ def login() -> Any:
         if user["mfa_enabled"]:
             if not totp_code:
                 mfa_tok = secrets.token_urlsafe(32)
-                device_name = (data.get("device_name") or f"AuraFit {platform.title()}").strip()[:60]
+                device_name = (data.get("device_name") or f"FitNetics {platform.title()}").strip()[:60]
                 conn.execute(
                     "INSERT INTO sessions (token, user_id, device_name, platform, mfa_verified, last_seen, created_at) VALUES (?, ?, ?, ?, 0, ?, ?)",
                     (mfa_tok, user["id"], device_name, platform, now_iso, now_iso),
@@ -688,7 +697,7 @@ def login() -> Any:
                 return jsonify({"error": "Invalid authenticator MFA code"}), 401
 
         token = secrets.token_urlsafe(32)
-        device_name = (data.get("device_name") or f"AuraFit {platform.title()}").strip()[:60]
+        device_name = (data.get("device_name") or f"FitNetics {platform.title()}").strip()[:60]
         conn.execute(
             "INSERT INTO sessions (token, user_id, device_name, platform, mfa_verified, last_seen, created_at) VALUES (?, ?, ?, ?, 1, ?, ?)",
             (token, user["id"], device_name, platform, now_iso, now_iso),
@@ -780,7 +789,7 @@ def setup_mfa() -> Any:
     with db.get_conn() as conn:
         conn.execute("UPDATE users SET mfa_secret = ?, mfa_enabled = 0 WHERE id = ?", (secret, g.user["user_id"]))
         conn.commit()
-    issuer = "AuraFit"
+    issuer = "FitNetics"
     otpauth_uri = f"otpauth://totp/{issuer}:{g.user['email']}?secret={secret}&issuer={issuer}&digits=6&period=30"
     return jsonify({"secret": secret, "otpauth_uri": otpauth_uri})
 
@@ -1957,7 +1966,7 @@ def fetch_usda_foods(query_text: str) -> list[dict[str, Any]]:
             "https://api.nal.usda.gov/fdc/v1/foods/search",
             params={"api_key": api_key, "query": query_text, "pageSize": 10},
             timeout=3.8,
-            headers={"User-Agent": "AuraFit-BCA-Project/2.5"},
+            headers={"User-Agent": "FitNetics-App/5.0"},
         )
         if not resp.ok:
             return []
@@ -1985,7 +1994,7 @@ def fetch_off_foods(query_text: str, off_host: str) -> list[dict[str, Any]]:
                 "fields": "product_name,brands,serving_size,quantity,nutriments,code",
             },
             timeout=3.5,
-            headers={"User-Agent": "AuraFit-BCA-Project/2.5"},
+            headers={"User-Agent": "FitNetics-App/5.0"},
         )
         if not resp.ok:
             return []
@@ -2829,7 +2838,7 @@ def generate_analytics_report() -> Any:
         "frequent_foods": [dict(r) for r in top_foods],
     }
 
-    engine_name = "AuraFit Deterministic Analytics Engine"
+    engine_name = "FitNetics Deterministic Analytics Engine"
     report_obj = build_analytics_report(stats)
     now_iso = db.utc_now_iso()
     with db.get_conn() as conn:
@@ -2955,7 +2964,7 @@ def generate_grocery_plan() -> Any:
         ).fetchall()
 
     plan = build_grocery_plan(profile, diet_pref, [f["food_name"] for f in favs])
-    return jsonify({"plan": plan, "engine": "AuraFit Smart Grocery Planner"})
+    return jsonify({"plan": plan, "engine": "FitNetics Smart Grocery Planner"})
 
 
 # -------------------------
@@ -3898,7 +3907,7 @@ def export_foods_csv() -> Any:
     return Response(
         out.getvalue(),
         mimetype="text/csv",
-        headers={"Content-Disposition": "attachment; filename=aurafit-nutrition-logs.csv"},
+        headers={"Content-Disposition": "attachment; filename=fitnetics-nutrition-logs.csv"},
     )
 
 
@@ -4391,7 +4400,7 @@ def admin_releases_endpoint() -> Any:
         if data.get("publish_announcement", True) and status == "published":
             conn.execute(
                 "INSERT INTO announcements (title, message, category, target_audience, release_id, status, created_by, created_at) VALUES (?, ?, 'release', 'all', ?, 'published', ?, ?)",
-                (f"Update {ver}: {title}", notes or f"AuraFit {ver} is now available.", rid, g.user["user_id"], now_iso),
+                (f"Update {ver}: {title}", notes or f"FitNetics {ver} is now available.", rid, g.user["user_id"], now_iso),
             )
         db.log_admin_audit(
             conn, g.user["user_id"], g.user["email"], g.user["role"],
@@ -4566,7 +4575,7 @@ def check_app_update() -> Any:
     latest_version = db_rel["version_name"] if db_rel else APP_VERSION
     latest_build = int(db_rel["version_code"]) if db_rel else APP_BUILD
     release_notes = db_rel["release_notes"] if db_rel else ""
-    release_title = db_rel["release_title"] if db_rel else f"AuraFit v{latest_version}"
+    release_title = db_rel["release_title"] if db_rel else f"FitNetics v{latest_version}"
     min_supported = db_rel["min_supported_version"] if db_rel else "3.0.0"
     is_mandatory = bool(db_rel["is_mandatory"]) if db_rel else False
     sha256_checksum = db_rel["sha256_checksum"] if db_rel else ""
@@ -4579,7 +4588,7 @@ def check_app_update() -> Any:
             resp = requests.get(
                 GITHUB_RELEASE_API,
                 timeout=4.0,
-                headers={"Accept": "application/vnd.github+json", "User-Agent": f"AuraFit-Updater/{APP_VERSION}"},
+                headers={"Accept": "application/vnd.github+json", "User-Agent": f"FitNetics-Updater/{APP_VERSION}"},
             )
             if resp.ok:
                 rel = resp.json()
@@ -4630,5 +4639,5 @@ def check_app_update() -> Any:
 
 if __name__ == "__main__":
     port = int(os.environ.get("AURAFIT_PORT", "5050"))
-    print(f"AuraFit server running at http://127.0.0.1:{port} (LAN enabled on 0.0.0.0:{port})")
+    print(f"FitNetics server running at http://127.0.0.1:{port} (LAN enabled on 0.0.0.0:{port})")
     app.run(host="0.0.0.0", port=port, debug=False)

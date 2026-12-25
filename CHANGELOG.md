@@ -1,6 +1,12 @@
-# AuraFit Changelog
+# FitNetics Changelog
 
 All notable changes across immutable versioned releases.
+
+## [5.0.0] - 2026-12-25 (Build 18)
+### Added & Changed
+- **Rebranded App to FitNetics:** Updated consumer UI, standalone `/admin` console, `/privacy` page, desktop launcher, PWA manifest/icons, Android launcher label (`FitNetics`), and release artifacts (`FitNetics-PlayStore.aab`, `FitNetics-*.apk`).
+- **DayMark Editorial Redesign & 4 Themes (`Paper`, `Cream`, `OLED`, `Sage`):** Added `Newsreader` serif display headings paired with `Inter`, twin dark/tinted Hero Focus cards, Today's Vibe mood selector synced per date, 7-day interactive weekday sparkline trend card, All Tools square tile launcher, and tactile Palette Hub sheet.
+- **Weekly Wrapped & Share Today's Card:** Added 4-slide Weekly Wrapped recap modal powered by live SQLite metrics and a Story PNG snapshot generator.
 
 ## [4.0.0] - 2026-12-20 (Build 17)
 ### Added

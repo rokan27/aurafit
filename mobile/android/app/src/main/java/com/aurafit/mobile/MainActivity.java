@@ -94,7 +94,7 @@ public class MainActivity extends AppCompatActivity {
         settings.setSupportZoom(false);
         settings.setBuiltInZoomControls(false);
         settings.setDisplayZoomControls(false);
-        settings.setUserAgentString(settings.getUserAgentString() + " AuraFit-Android/" + BuildConfig.VERSION_NAME);
+        settings.setUserAgentString(settings.getUserAgentString() + " FitNetics-Android/" + BuildConfig.VERSION_NAME);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             settings.setMixedContentMode(
                     BuildConfig.IS_PLAY_DISTRIBUTION
@@ -328,6 +328,7 @@ public class MainActivity extends AppCompatActivity {
         @JavascriptInterface
         public void setStatusBarTheme(boolean isDark) {
             runOnUiThread(() -> {
+                getWindow().setStatusBarColor(Color.parseColor(isDark ? "#0C130F" : "#EDF2EE"));
                 WindowInsetsControllerCompat ctrl = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
                 if (ctrl != null) {
                     ctrl.setAppearanceLightStatusBars(!isDark);

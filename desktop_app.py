@@ -1,4 +1,4 @@
-"""Standalone Desktop App launcher for AuraFit."""
+"""Standalone Desktop App launcher for FitNetics."""
 
 from __future__ import annotations
 
@@ -57,14 +57,14 @@ def main() -> None:
     wait_for_server(server_url)
 
     browser = find_app_browser()
-    print(f"AuraFit Desktop running on {desktop_url} (LAN sync active on port {port})")
+    print(f"FitNetics Desktop running on {desktop_url} (LAN sync active on port {port})")
     if browser:
         proc = subprocess.Popen(
             [
                 browser,
                 f"--app={desktop_url}",
                 "--window-size=1260,820",
-                "--user-agent=AuraFit-Desktop/1.0",
+                "--user-agent=FitNetics-Desktop/5.0",
             ]
         )
         proc.wait()

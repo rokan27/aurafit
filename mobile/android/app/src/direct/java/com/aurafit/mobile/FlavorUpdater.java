@@ -68,7 +68,7 @@ public final class FlavorUpdater {
 
     private static void launchApkInstaller(AppCompatActivity activity, File apkFile, ProgressCallback cb) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !activity.getPackageManager().canRequestPackageInstalls()) {
-            cb.onProgress(100, "Allow 'Install unknown apps' for AuraFit, then retry.", true, false);
+            cb.onProgress(100, "Allow 'Install unknown apps' for FitNetics, then retry.", true, false);
             Intent permIntent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                     Uri.parse("package:" + activity.getPackageName()));
             permIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -108,7 +108,7 @@ public final class FlavorUpdater {
                     conn.setInstanceFollowRedirects(false);
                     conn.setConnectTimeout(12000);
                     conn.setReadTimeout(20000);
-                    conn.setRequestProperty("User-Agent", "AuraFit-Android-Updater/" + BuildConfig.VERSION_NAME);
+                    conn.setRequestProperty("User-Agent", "FitNetics-Android-Updater/" + BuildConfig.VERSION_NAME);
                     int code = conn.getResponseCode();
                     if (code >= 300 && code < 400) {
                         String loc = conn.getHeaderField("Location");
@@ -128,7 +128,7 @@ public final class FlavorUpdater {
                 File dir = activity.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
                 if (dir == null) dir = new File(activity.getCacheDir(), "updates");
                 if (!dir.exists()) dir.mkdirs();
-                outApk = new File(dir, "AuraFit-update.apk");
+                outApk = new File(dir, "FitNetics-update.apk");
 
                 MessageDigest digest = MessageDigest.getInstance("SHA-256");
                 try (InputStream in = conn.getInputStream();

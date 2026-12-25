@@ -1,20 +1,64 @@
-/* Crisp SVG Calorie Ring & Chart.js Analytics Helpers */
+/* Crisp SVG Calorie Ring, Sparkline & Chart.js Analytics Helpers (Palette-Aware) */
 
 const AuraCharts = (() => {
   const instances = {};
 
   function getPalette() {
-    const dark = document.documentElement.getAttribute("data-theme") === "dark";
+    const cs = getComputedStyle(document.documentElement);
+    const dark = document.documentElement.getAttribute("data-theme") === "dark" ||
+      document.documentElement.getAttribute("data-palette") === "oled";
     return {
-      text: dark ? "#e5e7eb" : "#374151",
-      muted: dark ? "#9ca3af" : "#6b7280",
-      grid: dark ? "rgba(255,255,255,0.07)" : "rgba(0,0,0,0.06)",
-      accent: dark ? "#34d399" : "#10b981",
+      text: cs.getPropertyValue("--text").trim() || (dark ? "#e5e7eb" : "#15211a"),
+      muted: cs.getPropertyValue("--muted").trim() || (dark ? "#9ca3af" : "#5c6b61"),
+      grid: dark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.06)",
+      accent: cs.getPropertyValue("--accent").trim() || (dark ? "#52b788" : "#1b3b2b"),
       indigo: "#6366f1",
-      amber: "#f59e0b",
-      rose: "#ec4899",
-      track: dark ? "#1f242d" : "#eceae4",
+      amber: "#d97706",
+      rose: "#db2777",
+      track: cs.getPropertyValue("--surface-alt").trim() || (dark ? "#1f242d" : "#e5ece6"),
     };
+  }
+
+  function renderMiniSparkline(container, values = [], activeIdx = -1) {
+    if (!container) return;
+    const p = getPalette();
+    const pts = values.length ? values : [0, 0, 0, 0, 0, 0, 0];
+    const w = 320;
+    const h = 68;
+    const padX = 12;
+    const padY = 12;
+    const maxV = Math.max(100, ...pts);
+    const minV = Math.min(0, ...pts);
+    const span = Math.max(1, maxV - minV);
+    const coords = pts.map((v, i) => {
+      const x = pts.length === 1 ? w / 2 : padX + (i * (w - padX * 2)) / (pts.length - 1);
+      const y = h - padY - ((v - minV) / span) * (h - padY * 2);
+      return [Number(x.toFixed(1)), Number(y.toFixed(1))];
+    });
+    let d = `M ${coords[0][0]} ${coords[0][1]}`;
+    for (let i = 1; i < coords.length; i++) {
+      const [x0, y0] = coords[i - 1];
+      const [x1, y1] = coords[i];
+      const cx = ((x0 + x1) / 2).toFixed(1);
+      d += ` C ${cx} ${y0}, ${cx} ${y1}, ${x1} ${y1}`;
+    }
+    const areaD = `${d} L ${coords[coords.length - 1][0]} ${h - 2} L ${coords[0][0]} ${h - 2} Z`;
+    const hi = activeIdx >= 0 && activeIdx < coords.length ? activeIdx : coords.length - 1;
+    const [ax, ay] = coords[hi];
+    container.innerHTML = `
+      <svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" preserveAspectRatio="none" role="img" aria-label="7-day trend curve">
+        <defs>
+          <linearGradient id="fn-spark-grad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="${p.accent}" stop-opacity="0.18" />
+            <stop offset="100%" stop-color="${p.accent}" stop-opacity="0" />
+          </linearGradient>
+        </defs>
+        <path d="${areaD}" fill="url(#fn-spark-grad)" />
+        <path d="${d}" fill="none" stroke="${p.text}" stroke-width="2.2" stroke-linecap="round" />
+        <line x1="${ax}" y1="${ay}" x2="${ax}" y2="${h - 4}" stroke="${p.muted}" stroke-dasharray="2 3" stroke-width="1.4" />
+        <circle cx="${ax}" cy="${ay}" r="4.5" fill="${p.text}" stroke="${p.track}" stroke-width="2" />
+      </svg>
+    `;
   }
 
   function renderCalorieRing(container, remaining, target, consumed, burned, calMode = "remaining") {
@@ -300,5 +344,5 @@ const AuraCharts = (() => {
     });
   }
 
-  return { renderCalorieRing, renderAllCharts, renderMfpCaloriesChart, renderMfpMacrosChart };
+  return { renderCalorieRing, renderAllCharts, renderMfpCaloriesChart, renderMfpMacrosChart, renderMiniSparkline };
 })();

@@ -1,4 +1,4 @@
-const CACHE_NAME = "aurafit-shell-v18";
+const CACHE_NAME = "fitnetics-shell-v19";
 
 self.addEventListener("install", () => {
   self.skipWaiting();

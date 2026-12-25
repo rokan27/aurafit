@@ -1,4 +1,4 @@
-/* AuraFit Dedicated Admin Console Controller — Strict Server-Enforced RBAC */
+/* FitNetics Dedicated Admin Console Controller — Strict Server-Enforced RBAC */
 (() => {
   const $ = (s) => document.querySelector(s);
   const $$ = (s) => Array.from(document.querySelectorAll(s));

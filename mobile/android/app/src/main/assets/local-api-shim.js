@@ -5,10 +5,14 @@
   const UNIT_GRAMS = { g: 1, kg: 1000, ml: 1, l: 1000, oz: 28.3495, tbsp: 15, tsp: 5, cup: 200, katori: 150, glass: 250 };
   const DEFAULT_PREFS = {
     theme_mode: "system",
+    color_palette: "sage",
     sidebar_collapsed: false,
     compact_mode: false,
     show_equation_bar: true,
     show_favorites_strip: true,
+    show_hero_deck: true,
+    show_vibe_strip: true,
+    show_tools_grid: true,
     unit_system: "metric",
     calorie_display: "remaining",
     macro_display_mode: "grams",
@@ -545,10 +549,11 @@
     if (path === "/api/metrics" && method === "PUT") {
       const d = body.log_date || todayIso(0);
       let m = st.metrics.find((x) => x.user_id === uid && x.log_date === d);
-      if (!m) { m = { user_id: uid, log_date: d, water_ml: 0, weight_kg: prof.weight_kg }; st.metrics.push(m); }
+      if (!m) { m = { user_id: uid, log_date: d, water_ml: 0, weight_kg: prof.weight_kg, mood: "locked_in" }; st.metrics.push(m); }
       const wd = Number(body.add_water_ml || 0);
       if (wd) m.water_ml = Math.max(0, (m.water_ml || 0) + wd);
       if (body.water_ml != null) m.water_ml = Number(body.water_ml);
+      if (body.mood) m.mood = String(body.mood).slice(0, 30);
       saveStore(st);
       return jsonRes({ metrics: m });
     }
@@ -717,7 +722,7 @@
     if (path === "/api/notifications") {
       const readMap = st.read_notifs?.[uid] || {};
       const items = [
-        { id: 1, title: "Welcome to AuraFit v4.0", message: "Track macros, 23 micronutrients, custom unit recipes, and offline search seamlessly.", is_read: Boolean(readMap[1]) },
+        { id: 1, title: "Welcome to FitNetics v5.0", message: "Explore Paper, Cream, OLED & Sage themes, Daily Vibe tracker, Weekly Wrapped & offline search.", is_read: Boolean(readMap[1]) },
       ];
       return jsonRes({ notifications: items, unread_count: items.filter((x) => !x.is_read).length, maintenance_banner: "" });
     }
@@ -732,8 +737,8 @@
     if (path === "/api/app/update-event") return jsonRes({ ok: true });
 
     if (path === "/api/app/update-check") {
-      const curVer = url.searchParams.get("current_version") || "4.0.0";
-      const curBuild = Number(url.searchParams.get("current_build") || 17);
+      const curVer = url.searchParams.get("current_version") || "5.0.0";
+      const curBuild = Number(url.searchParams.get("current_build") || 18);
       const channel = url.searchParams.get("channel") || "direct_apk";
       const platform = url.searchParams.get("platform") || "android";
       if (channel === "play_store") {
@@ -753,8 +758,8 @@
         return jsonRes({
           channel, platform, current_version: curVer, current_build: curBuild,
           latest_version: latestVer, latest_build: curBuild,
-          release_title: `AuraFit v${latestVer}`,
-          release_notes: rel.body || "Performance, security & recipe builder improvements.",
+          release_title: `FitNetics v${latestVer}`,
+          release_notes: rel.body || "Performance, theme palettes & recipe builder improvements.",
           update_available: latestVer !== curVer, is_mandatory: false,
           release_url: rel.html_url || "https://github.com/rokan27/aurafit/releases/latest", assets: {},
         });

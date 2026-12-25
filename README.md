@@ -1,9 +1,9 @@
-# AuraFit — Precision Nutrition, Recipe Builder & Fitness Analytics Platform
+# FitNetics — Editorial Nutrition, Recipe Builder & Fitness Analytics Platform
 
 A modern, minimal cross-platform fitness, nutrition, recipe engineering, and wearable analytics application built for **Web, Desktop, and Android** with live multi-device synchronization.
 
 ## Features
-- **Modern Design System:** Linear / Apple-Health inspired layout featuring Light, Dark, and System themes, full-height collapsible desktop sidebar, responsive mobile drawer, and consistent accessible UI controls.
+- **Editorial Design System & 4 Curated Palettes:** Selectable **Paper**, **Cream**, **OLED**, and **Sage** themes with Light/Dark/System brightness switching, `Newsreader` editorial serif typography, tactile rounded Hero Focus cards, Daily Vibe pills, 7-day trend sparklines, Weekly Wrapped 4-slide recaps, and downloadable Share Today PNG story cards.
 - **Global & Regional Indian Food Database:** 340+ curated dishes spanning North Indian, South Indian, Gujarati, Rajasthani, Bengali, Punjabi, Maharashtrian, Street Food, Sweets, plus **Chinese, Italian, Mexican, Japanese, Korean, Fast Food, Bakery, Produce, Beverages, and Raw Ingredients**, augmented by live USDA FoodData Central and Open Food Facts search with explicit source verification badges.
 - **Fuzzy & Synonym Search Engine:** Matches regional spellings (`panner`, `sabji`, `chapati`, `dahi`, `chawal`), ingredients, food groups, recent searches, and frequently consumed foods.
 - **Ingredient-Based Recipe Builder:** Create multi-ingredient recipes with automatic unit conversion (`g`, `kg`, `ml`, `L`, `cup`, `tbsp`, `tsp`, `oz`, `piece`), live total & per-serving calories, macros, fiber, sugar, and micronutrients, dynamic servings scaling, edit/duplicate/delete workflows, and direct food-diary logging.

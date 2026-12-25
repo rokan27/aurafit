@@ -20,7 +20,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Bundle AuraFit web assets into Android APK
+      - name: Bundle FitNetics web assets into Android APK
         run: python mobile/prepare_android_assets.py
 
       - name: Set up JDK 17
@@ -71,11 +71,11 @@ jobs:
           AAB_DIR="mobile/android/app/build/outputs/bundle/playStoreRelease"
           ls -la "$OUT_DIR"
           ls -la "$AAB_DIR"
-          cp "$OUT_DIR"/app-direct-arm64-v8a-release*.apk dist-apks/AuraFit-arm64-v8a.apk
-          cp "$OUT_DIR"/app-direct-armeabi-v7a-release*.apk dist-apks/AuraFit-armeabi-v7a.apk
-          cp "$OUT_DIR"/app-direct-x86_64-release*.apk dist-apks/AuraFit-x86_64.apk
-          cp "$OUT_DIR"/app-direct-universal-release*.apk dist-apks/AuraFit-universal.apk
-          cp "$AAB_DIR"/app-playStore-release.aab dist-apks/AuraFit-PlayStore.aab
+          cp "$OUT_DIR"/app-direct-arm64-v8a-release*.apk dist-apks/FitNetics-arm64-v8a.apk
+          cp "$OUT_DIR"/app-direct-armeabi-v7a-release*.apk dist-apks/FitNetics-armeabi-v7a.apk
+          cp "$OUT_DIR"/app-direct-x86_64-release*.apk dist-apks/FitNetics-x86_64.apk
+          cp "$OUT_DIR"/app-direct-universal-release*.apk dist-apks/FitNetics-universal.apk
+          cp "$AAB_DIR"/app-playStore-release.aab dist-apks/FitNetics-PlayStore.aab
           python -c '
           import hashlib, json, re
           from pathlib import Path
@@ -85,7 +85,7 @@ jobs:
           base = f"https://github.com/rokan27/aurafit/releases/download/v{ver}"
           sums = {}
           sum_lines = []
-          for fp in sorted(Path("dist-apks").glob("AuraFit-*")):
+          for fp in sorted(Path("dist-apks").glob("FitNetics-*")):
               h = hashlib.sha256(fp.read_bytes()).hexdigest()
               sums[fp.name] = h
               sum_lines.append(f"{h}  {fp.name}")
@@ -95,12 +95,12 @@ jobs:
               "version_code": code,
               "tag": f"v{ver}",
               "apks": {
-                  "universal": f"{base}/AuraFit-universal.apk",
-                  "arm64_v8a": f"{base}/AuraFit-arm64-v8a.apk",
-                  "armeabi_v7a": f"{base}/AuraFit-armeabi-v7a.apk",
-                  "x86_64": f"{base}/AuraFit-x86_64.apk",
+                  "universal": f"{base}/FitNetics-universal.apk",
+                  "arm64_v8a": f"{base}/FitNetics-arm64-v8a.apk",
+                  "armeabi_v7a": f"{base}/FitNetics-armeabi-v7a.apk",
+                  "x86_64": f"{base}/FitNetics-x86_64.apk",
               },
-              "aab": f"{base}/AuraFit-PlayStore.aab",
+              "aab": f"{base}/FitNetics-PlayStore.aab",
               "sha256": sums,
           }, indent=2), encoding="utf-8")
           '
@@ -111,7 +111,7 @@ jobs:
       - name: Upload APK & AAB build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: aurafit-android-apks
+          name: fitnetics-android-apks
           path: dist-apks/*
 
       - name: Publish Play Store AAB & Multi-ABI APKs to GitHub Release
@@ -124,12 +124,12 @@ jobs:
             echo "Release $TAG already exists — skipping duplicate creation to preserve immutable releases."
           else
             gh release create "$TAG" dist-apks/* \
-              --title "AuraFit v${VER} — Play Store AAB, Security Platform & Multi-ABI APKs" \
-              --notes "Immutable versioned release for AuraFit ${TAG}:
-          - **AuraFit-PlayStore.aab** — Google Play App Bundle (targetSdk 35, R8 minified, zero sideload permissions)
-          - **AuraFit-universal.apk** — Direct sideload universal APK (SHA-256 verified updater)
-          - **AuraFit-arm64-v8a.apk** — 64-bit ARM devices
-          - **AuraFit-armeabi-v7a.apk** — 32-bit ARM devices
-          - **AuraFit-x86_64.apk** — Emulators / Chromebooks
+              --title "FitNetics v${VER} — DayMark Editorial UI, 4 Themes & Play Store AAB" \
+              --notes "Immutable versioned release for FitNetics ${TAG}:
+          - **FitNetics-PlayStore.aab** — Google Play App Bundle (targetSdk 35, R8 minified, zero sideload permissions)
+          - **FitNetics-universal.apk** — Direct sideload universal APK (SHA-256 verified updater)
+          - **FitNetics-arm64-v8a.apk** — 64-bit ARM devices
+          - **FitNetics-armeabi-v7a.apk** — 32-bit ARM devices
+          - **FitNetics-x86_64.apk** — Emulators / Chromebooks
           - **SHA256SUMS.txt** — Verified artifact checksums"
           fi

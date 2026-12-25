@@ -1,13 +1,13 @@
-/* AuraFit v4.0 Frontend Controller — Personalized UI, Global Search, Recipe Builder, Security & Updates */
+/* FitNetics v5.0 Frontend Controller — DayMark UI, 4 Palettes, Wrapped Stories, Share Cards & Sync */
 
 (() => {
   const $ = (sel) => document.querySelector(sel);
   const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
   const TOKEN_KEY = "aurafit_session_token";
-  const PREFS_CACHE_KEY = "aurafit_preferences_v4";
-  const CLIENT_APP_VERSION = "4.0.0";
-  const CLIENT_APP_BUILD = 17;
+  const PREFS_CACHE_KEY = "fitnetics_preferences_v5";
+  const CLIENT_APP_VERSION = "5.0.0";
+  const CLIENT_APP_BUILD = 18;
 
   const UNIT_GRAMS = {
     g: 1,
@@ -24,10 +24,14 @@
 
   const DEFAULT_PREFS = {
     theme_mode: "system",
+    color_palette: "sage",
     sidebar_collapsed: false,
     compact_mode: false,
     show_equation_bar: true,
     show_favorites_strip: true,
+    show_hero_deck: true,
+    show_vibe_strip: true,
+    show_tools_grid: true,
     unit_system: "metric",
     calorie_display: "remaining",
     macro_display_mode: "grams",
@@ -59,6 +63,8 @@
     avatarData: "",
     notifications: [],
     unreadCount: 0,
+    sparkMetric: "calories",
+    wrappedSlide: 0,
   };
 
   const VIEW_META = {
@@ -95,7 +101,7 @@
 
   function loadCachedPrefs() {
     try {
-      const raw = JSON.parse(localStorage.getItem(PREFS_CACHE_KEY) || "{}");
+      const raw = JSON.parse(localStorage.getItem(PREFS_CACHE_KEY) || localStorage.getItem("aurafit_preferences_v4") || "{}");
       if (raw && typeof raw === "object") {
         state.prefs = { ...DEFAULT_PREFS, ...raw };
       }
@@ -112,8 +118,13 @@
     const p = state.prefs;
     localStorage.setItem(PREFS_CACHE_KEY, JSON.stringify(p));
 
-    const effectiveTheme = resolveTheme(p.theme_mode);
+    const palette = ["paper", "cream", "oled", "sage"].includes(p.color_palette) ? p.color_palette : "sage";
+    const effectiveTheme = palette === "oled" ? "dark" : resolveTheme(p.theme_mode);
+    document.documentElement.setAttribute("data-palette", palette);
     document.documentElement.setAttribute("data-theme", effectiveTheme);
+    if (window.AuraFitNative?.setStatusBarTheme) {
+      window.AuraFitNative.setStatusBarTheme(effectiveTheme === "dark");
+    }
     if ($("#theme-quick-label")) {
       $("#theme-quick-label").textContent = p.theme_mode === "dark" ? "Dark" : p.theme_mode === "light" ? "Light" : "Auto";
     }
@@ -123,14 +134,22 @@
 
     $("#calorie-equation-card")?.classList.toggle("hidden", !p.show_equation_bar);
     $("#favorites-strip")?.classList.toggle("hidden", !p.show_favorites_strip);
+    $("#fit-hero-deck")?.classList.toggle("hidden", !p.show_hero_deck);
+    $("#vibe-bar-wrap")?.classList.toggle("hidden", !p.show_vibe_strip);
+    $("#trend-spark-card")?.classList.toggle("hidden", !p.show_vibe_strip);
+    $("#tools-launcher-section")?.classList.toggle("hidden", !p.show_tools_grid);
     $("#fasting-card-block")?.classList.toggle("hidden", !p.fasting_enabled);
 
-    // Sync Settings form controls
+    // Sync Settings form & Palette Sheet controls
+    $$("[data-pref-palette]").forEach((b) => b.classList.toggle("active", b.dataset.prefPalette === palette));
     $$("[data-pref-theme]").forEach((b) => b.classList.toggle("active", b.dataset.prefTheme === p.theme_mode));
     $$("[data-pref-units]").forEach((b) => b.classList.toggle("active", b.dataset.prefUnits === p.unit_system));
     $$("[data-pref-calmode]").forEach((b) => b.classList.toggle("active", b.dataset.prefCalmode === p.calorie_display));
     $$("[data-pref-macromode]").forEach((b) => b.classList.toggle("active", b.dataset.prefMacromode === p.macro_display_mode));
 
+    if ($("#pref-show-hero")) $("#pref-show-hero").checked = p.show_hero_deck !== false;
+    if ($("#pref-show-vibe")) $("#pref-show-vibe").checked = p.show_vibe_strip !== false;
+    if ($("#pref-show-tools")) $("#pref-show-tools").checked = p.show_tools_grid !== false;
     if ($("#pref-sidebar-collapsed")) $("#pref-sidebar-collapsed").checked = Boolean(p.sidebar_collapsed);
     if ($("#pref-compact-mode")) $("#pref-compact-mode").checked = Boolean(p.compact_mode);
     if ($("#pref-show-equation")) $("#pref-show-equation").checked = Boolean(p.show_equation_bar);
@@ -239,7 +258,7 @@
     $$("[data-auth-mode]").forEach((b) => b.classList.toggle("active", b.dataset.authMode === mode));
     $("#auth-name-wrap")?.classList.toggle("hidden", mode === "login");
     if ($("#auth-submit-btn")) {
-      $("#auth-submit-btn").textContent = mode === "login" ? "Sign In to AuraFit" : "Create Free Account";
+      $("#auth-submit-btn").textContent = mode === "login" ? "Sign In to FitNetics" : "Create Free Account";
     }
     $("#auth-error")?.classList.add("hidden");
   }
@@ -555,13 +574,32 @@
     if ($("#dash-sleep")) $("#dash-sleep").textContent = `${w.sleep_hours || 0}h`;
     if ($("#sidebar-user-goal")) $("#sidebar-user-goal").textContent = `${p.daily_calories} kcal · BMI ${p.bmi}`;
 
-    // Personalized Welcome Hero
+    // DayMark Hero Cards, Vibe Pills & 7-Day Sparkline
     const firstName = (state.user?.name || "User").split(" ")[0];
     if ($("#hero-greeting-title")) $("#hero-greeting-title").textContent = `Welcome back, ${firstName}`;
     if ($("#hero-greeting-meta")) {
       const alg = p.allergies ? ` · Allergies flagged: ${p.allergies}` : "";
       $("#hero-greeting-meta").textContent = `${String(p.dietary_preference || "omnivore").replace(/_/g, " ")} plan · ${p.daily_calories} kcal goal · ${remaining >= 0 ? `${remaining} left` : `${Math.abs(remaining)} over`}${alg}`;
     }
+    if ($("#hero-card-kcal-title")) {
+      $("#hero-card-kcal-title").textContent = state.prefs.calorie_display === "consumed"
+        ? `${consumed.toLocaleString()} kcal eaten`
+        : remaining >= 0 ? `${remaining.toLocaleString()} kcal left` : `${Math.abs(remaining).toLocaleString()} kcal over`;
+    }
+    if ($("#hero-card-kcal-sub")) {
+      $("#hero-card-kcal-sub").textContent = `${consumed} logged · ${t.protein_g || 0}g protein · ${(data.foods || []).length} items`;
+    }
+    if ($("#hero-card-watch-title")) {
+      $("#hero-card-watch-title").textContent = `${(w.steps || 0).toLocaleString()} steps · ${fmtVolume(waterNow)}`;
+    }
+    if ($("#hero-card-watch-sub")) {
+      $("#hero-card-watch-sub").textContent = `${burned} kcal burned · ${data.streak_days || 0}-day streak · BMI ${p.bmi}`;
+    }
+    const activeVibe = (data.metrics?.mood || "locked_in").toLowerCase();
+    $$(".vibe-pill").forEach((b) => b.classList.toggle("active", b.dataset.vibe === activeVibe));
+
+    renderTrendSparkline(data);
+
     state.avatarData = p.avatar_data || "";
     applyAvatarToElement($("#hero-avatar"), state.user?.name || "User", state.avatarData);
     applyAvatarToElement($("#sidebar-user-avatar"), state.user?.name || "User", state.avatarData);
@@ -2140,7 +2178,7 @@
         if ($("#update-status-text")) $("#update-status-text").textContent = `Update v${data.latest_version} available`;
         $("#download-update-btn")?.classList.remove("hidden");
         $("#update-available-banner")?.classList.remove("hidden");
-        if ($("#banner-update-title")) $("#banner-update-title").textContent = data.release_title || `AuraFit v${data.latest_version} Available`;
+        if ($("#banner-update-title")) $("#banner-update-title").textContent = data.release_title || `FitNetics v${data.latest_version} Available`;
         if ($("#banner-update-notes")) $("#banner-update-notes").textContent = (data.release_notes || "").split("\n")[0] || "Tap Update for improvements.";
 
         const dismissKey = `aurafit_upd_dismiss_${data.latest_version}`;
@@ -2152,15 +2190,138 @@
         if ($("#update-status-text")) $("#update-status-text").textContent = data.offline ? "Offline — check later." : `Up to date (v${info.version})`;
         $("#download-update-btn")?.classList.add("hidden");
         $("#update-available-banner")?.classList.add("hidden");
-        if (manual) showToast(`AuraFit v${info.version} is up to date`);
+        if (manual) showToast(`FitNetics v${info.version} is up to date`);
       }
     } catch {}
   }
 
+  function renderTrendSparkline(data) {
+    if (!data) return;
+    const p = data.profile;
+    const t = data.totals;
+    const w = data.wearable;
+    if ($("#sp-val-cal")) $("#sp-val-cal").textContent = `${t.calories || 0} kcal`;
+    if ($("#sp-val-burn")) $("#sp-val-burn").textContent = `${w.active_calories || 0} kcal`;
+    if ($("#sp-val-steps")) $("#sp-val-steps").textContent = (w.steps || 0).toLocaleString();
+    if ($("#sp-val-weight")) $("#sp-val-weight").textContent = fmtWeight(data.metrics?.weight_kg || p.weight_kg);
+
+    const tl = (data.timeline || []).slice(-7);
+    const key = state.sparkMetric === "burn" ? "active_calories" : state.sparkMetric === "steps" ? "steps" : state.sparkMetric === "weight" ? "weight_kg" : "calories_in";
+    const vals = tl.map((d) => Number(d[key] || 0));
+    const selIdx = tl.findIndex((d) => d.date === state.selectedDate);
+    if (AuraCharts.renderMiniSparkline) {
+      AuraCharts.renderMiniSparkline($("#mini-sparkline-box"), vals, selIdx >= 0 ? selIdx : tl.length - 1);
+    }
+    const dayEl = $("#spark-weekdays");
+    if (dayEl && tl.length) {
+      const letters = ["S", "M", "T", "W", "T", "F", "S"];
+      dayEl.innerHTML = tl.map((d) => {
+        const dt = new Date(`${d.date}T00:00:00`);
+        const ch = letters[dt.getDay()] || "?";
+        return `<button type="button" class="spark-day-btn ${d.date === state.selectedDate ? "active" : ""}" data-spark-date="${d.date}" title="${d.date}">${ch}</button>`;
+      }).join("");
+      dayEl.querySelectorAll("[data-spark-date]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.selectedDate = btn.dataset.sparkDate;
+          if ($("#date-picker")) $("#date-picker").value = state.selectedDate;
+          loadDashboard();
+        });
+      });
+    }
+    $$("[data-spark-metric]").forEach((b) => b.classList.toggle("active", b.dataset.sparkMetric === state.sparkMetric));
+  }
+
+  function buildWrappedSlides() {
+    const d = state.dashboard || {};
+    const tl = (d.timeline || []).slice(-7);
+    const daysLogged = tl.filter((x) => (x.calories_in || 0) > 0).length;
+    const avgCal = daysLogged ? Math.round(tl.reduce((s, x) => s + (x.calories_in || 0), 0) / daysLogged) : 0;
+    const totSteps = tl.reduce((s, x) => s + (x.steps || 0), 0);
+    const topFood = (d.frequent_foods || [])[0]?.food_name || (d.foods || [])[0]?.food_name || "Curated Balanced Meals";
+    const p = d.profile || {};
+    return [
+      { eyebrow: "7-Day Energy Consistency", big: `${daysLogged} / 7 Days`, body: `You averaged ${avgCal.toLocaleString()} kcal on tracked days against a ${p.daily_calories || 2200} kcal target, maintaining a ${d.streak_days || 0}-day streak.` },
+      { eyebrow: "Protein & Hydration Flow", big: `${d.totals?.protein_g || 0}g Protein`, body: `Today's hydration stands at ${fmtVolume(d.metrics?.water_ml || 0)} toward your ${fmtVolume(p.water_ml_target || 2500)} daily goal.` },
+      { eyebrow: "Most Frequent Pick", big: topFood, body: `Total steps logged across your past 7 days: ${totSteps.toLocaleString()} steps.` },
+      { eyebrow: "FitNetics Momentum", big: `${(d.metrics?.mood || "locked_in").replace(/_/g, " ").toUpperCase()}`, body: `Current weight is ${fmtWeight(d.metrics?.weight_kg || p.weight_kg || 70)} (BMI ${p.bmi || "--"}). Keep logging steadily!` },
+    ];
+  }
+
+  function renderWrappedSlide() {
+    const slides = buildWrappedSlides();
+    state.wrappedSlide = Math.max(0, Math.min(slides.length - 1, state.wrappedSlide));
+    const s = slides[state.wrappedSlide];
+    if ($("#wrapped-slide-counter")) $("#wrapped-slide-counter").textContent = `Slide ${state.wrappedSlide + 1} of ${slides.length}`;
+    if ($("#wrapped-slide-stage")) {
+      $("#wrapped-slide-stage").innerHTML = `
+        <span class="eyebrow" style="color:inherit;opacity:0.75;">${escapeHtml(s.eyebrow)}</span>
+        <div class="wrapped-big">${escapeHtml(s.big)}</div>
+        <p style="opacity:0.9;font-size:0.92rem;">${escapeHtml(s.body)}</p>`;
+    }
+    if ($("#wrapped-prev-btn")) $("#wrapped-prev-btn").disabled = state.wrappedSlide === 0;
+    if ($("#wrapped-next-btn")) $("#wrapped-next-btn").textContent = state.wrappedSlide === slides.length - 1 ? "Done" : "Next Slide";
+  }
+
+  function openShareCardModal() {
+    const d = state.dashboard;
+    if (!d) return;
+    const p = d.profile;
+    const t = d.totals;
+    const w = d.wearable;
+    const vibe = (d.metrics?.mood || "locked_in").replace(/_/g, " ");
+    const preview = $("#share-card-preview");
+    if (preview) {
+      preview.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <span class="eyebrow" style="color:inherit;opacity:0.75;">FitNetics Snapshot · ${escapeHtml(state.selectedDate)}</span>
+          <span class="badge-pill" style="background:rgba(255,255,255,0.16);color:inherit;border-color:transparent;">Vibe: ${escapeHtml(vibe)}</span>
+        </div>
+        <div class="wrapped-big num">${t.calories || 0} kcal</div>
+        <div class="share-stats-row num">
+          <div class="share-stat-box"><small style="opacity:0.75;">Protein</small><div><strong>${t.protein_g || 0}g</strong></div></div>
+          <div class="share-stat-box"><small style="opacity:0.75;">Steps</small><div><strong>${(w.steps || 0).toLocaleString()}</strong></div></div>
+          <div class="share-stat-box"><small style="opacity:0.75;">Water</small><div><strong>${fmtVolume(d.metrics?.water_ml || 0)}</strong></div></div>
+        </div>
+        <small style="opacity:0.75;">${escapeHtml(state.user?.name || "Athlete")} · Goal ${p.daily_calories} kcal · ${d.streak_days || 0}-day streak</small>`;
+    }
+    $("#share-card-modal")?.classList.remove("hidden");
+  }
+
+  function downloadShareCardPng() {
+    const d = state.dashboard;
+    if (!d) return;
+    const canvas = document.createElement("canvas");
+    canvas.width = 900;
+    canvas.height = 1100;
+    const ctx = canvas.getContext("2d");
+    const cs = getComputedStyle(document.documentElement);
+    const bg = cs.getPropertyValue("--hero-dark-bg").trim() || "#18261e";
+    const fg = cs.getPropertyValue("--hero-dark-fg").trim() || "#ffffff";
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = fg;
+    ctx.font = "600 28px Georgia, serif";
+    ctx.fillText("FitNetics Daily Snapshot", 64, 96);
+    ctx.font = "400 22px Inter, sans-serif";
+    ctx.globalAlpha = 0.78;
+    ctx.fillText(`${state.user?.name || "Athlete"}  ·  ${state.selectedDate}  ·  ${(d.metrics?.mood || "locked_in").replace(/_/g, " ")}`, 64, 138);
+    ctx.globalAlpha = 1;
+    ctx.font = "700 84px Georgia, serif";
+    ctx.fillText(`${d.totals?.calories || 0} kcal`, 64, 290);
+    ctx.font = "500 26px Inter, sans-serif";
+    ctx.fillText(`Goal ${d.profile?.daily_calories || 2200} kcal · Protein ${d.totals?.protein_g || 0}g · Carbs ${d.totals?.carbs_g || 0}g · Fat ${d.totals?.fat_g || 0}g`, 64, 360);
+    ctx.fillText(`Steps ${(d.wearable?.steps || 0).toLocaleString()} · Water ${fmtVolume(d.metrics?.water_ml || 0)} · Streak ${d.streak_days || 0} days`, 64, 420);
+    const a = document.createElement("a");
+    a.href = canvas.toDataURL("image/png");
+    a.download = `fitnetics-story-${state.selectedDate}.png`;
+    a.click();
+    showToast("Downloaded story PNG");
+  }
+
   function openUpdateModal(data) {
     if (!data) return;
-    if ($("#upd-channel-pill")) $("#upd-channel-pill").textContent = data.channel === "play_store" ? "Google Play Update" : "AuraFit Update";
-    if ($("#upd-modal-title")) $("#upd-modal-title").textContent = data.release_title || `AuraFit v${data.latest_version} Available`;
+    if ($("#upd-channel-pill")) $("#upd-channel-pill").textContent = data.channel === "play_store" ? "Google Play Update" : "FitNetics Update";
+    if ($("#upd-modal-title")) $("#upd-modal-title").textContent = data.release_title || `FitNetics v${data.latest_version} Available`;
     if ($("#upd-cur-ver")) $("#upd-cur-ver").textContent = `v${data.current_version}`;
     if ($("#upd-new-ver")) $("#upd-new-ver").textContent = `v${data.latest_version}`;
     if ($("#upd-notes")) $("#upd-notes").textContent = data.release_notes || "Performance, security & UX improvements.";
@@ -2233,12 +2394,76 @@
     });
     $("#sidebar-backdrop")?.addEventListener("click", closeMobileDrawer);
 
-    // Quick theme cycle from sidebar
-    $("#theme-toggle-btn")?.addEventListener("click", () => {
+    // Quick theme toggles & DayMark Palette Hub Sheet
+    const cycleThemeMode = () => {
       const order = ["light", "dark", "system"];
       const next = order[(order.indexOf(state.prefs.theme_mode) + 1) % order.length];
-      persistPreferences({ theme_mode: next });
-      showToast(`Theme: ${next}`);
+      persistPreferences({ theme_mode: next, color_palette: state.prefs.color_palette === "oled" && next === "light" ? "paper" : state.prefs.color_palette });
+      showToast(`Brightness: ${next}`);
+    };
+    $("#theme-toggle-btn")?.addEventListener("click", cycleThemeMode);
+    $("#topbar-theme-btn")?.addEventListener("click", cycleThemeMode);
+
+    $("#palette-sheet-btn")?.addEventListener("click", () => $("#palette-modal")?.classList.remove("hidden"));
+    $("#mnav-palette-btn")?.addEventListener("click", () => $("#palette-modal")?.classList.remove("hidden"));
+    $("#palette-close-btn")?.addEventListener("click", () => $("#palette-modal")?.classList.add("hidden"));
+    $("#hub-wrapped-btn")?.addEventListener("click", () => {
+      $("#palette-modal")?.classList.add("hidden");
+      state.wrappedSlide = 0;
+      renderWrappedSlide();
+      $("#wrapped-modal")?.classList.remove("hidden");
+    });
+    $("#open-wrapped-btn")?.addEventListener("click", () => {
+      state.wrappedSlide = 0;
+      renderWrappedSlide();
+      $("#wrapped-modal")?.classList.remove("hidden");
+    });
+    $("#wrapped-close-btn")?.addEventListener("click", () => $("#wrapped-modal")?.classList.add("hidden"));
+    $("#wrapped-prev-btn")?.addEventListener("click", () => { state.wrappedSlide -= 1; renderWrappedSlide(); });
+    $("#wrapped-next-btn")?.addEventListener("click", () => {
+      if (state.wrappedSlide >= 3) $("#wrapped-modal")?.classList.add("hidden");
+      else { state.wrappedSlide += 1; renderWrappedSlide(); }
+    });
+    $("#hub-share-btn")?.addEventListener("click", () => { $("#palette-modal")?.classList.add("hidden"); openShareCardModal(); });
+    $("#open-share-card-btn")?.addEventListener("click", openShareCardModal);
+    $("#share-card-close-btn")?.addEventListener("click", () => $("#share-card-modal")?.classList.add("hidden"));
+    $("#share-download-btn")?.addEventListener("click", downloadShareCardPng);
+    $("#share-copy-btn")?.addEventListener("click", async () => {
+      const d = state.dashboard;
+      if (!d) return;
+      const txt = `FitNetics (${state.selectedDate}): ${d.totals?.calories || 0} / ${d.profile?.daily_calories || 2200} kcal · Protein ${d.totals?.protein_g || 0}g · Steps ${d.wearable?.steps || 0} · Water ${fmtVolume(d.metrics?.water_ml || 0)}`;
+      if (navigator.clipboard) await navigator.clipboard.writeText(txt);
+      showToast("Summary copied");
+    });
+    $("#hub-customize-btn")?.addEventListener("click", () => {
+      $("#palette-modal")?.classList.add("hidden");
+      switchView("settings");
+    });
+    $("#hub-settings-btn")?.addEventListener("click", () => {
+      $("#palette-modal")?.classList.add("hidden");
+      switchView("settings");
+    });
+    $("#hero-log-jump-btn")?.addEventListener("click", () => {
+      $("#food-search-input")?.focus();
+      $("#food-search-input")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+    $("#tool-log-food-btn")?.addEventListener("click", () => $("#hero-log-jump-btn")?.click());
+    $("#tool-scan-btn")?.addEventListener("click", () => $("#barcode-scan-btn")?.click());
+
+    // Vibe Selector & Sparkline Metrics
+    $$(".vibe-pill").forEach((b) => {
+      b.addEventListener("click", async () => {
+        $$(".vibe-pill").forEach((x) => x.classList.toggle("active", x === b));
+        await api("/api/metrics", { method: "PUT", body: JSON.stringify({ log_date: state.selectedDate, mood: b.dataset.vibe }) });
+        if (state.dashboard?.metrics) state.dashboard.metrics.mood = b.dataset.vibe;
+        showToast(`Today's vibe: ${b.textContent}`);
+      });
+    });
+    $$("[data-spark-metric]").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.sparkMetric = b.dataset.sparkMetric;
+        renderTrendSparkline(state.dashboard);
+      });
     });
     if (window.matchMedia) {
       window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
@@ -2616,11 +2841,27 @@
     $("#generate-grocery-btn")?.addEventListener("click", generateGroceryPlan);
 
     // Settings Toggles & Controls (100% persisted)
-    $$("[data-pref-theme]").forEach((b) => b.addEventListener("click", () => persistPreferences({ theme_mode: b.dataset.prefTheme })));
+    $$("[data-pref-palette]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const pal = b.dataset.prefPalette;
+        const patch = { color_palette: pal, theme_mode: pal === "oled" ? "dark" : "light" };
+        persistPreferences(patch);
+        showToast(`Palette: ${pal.toUpperCase()}`);
+      });
+    });
+    $$("[data-pref-theme]").forEach((b) => b.addEventListener("click", () => {
+      const mode = b.dataset.prefTheme;
+      const patch = { theme_mode: mode };
+      if (mode === "light" && state.prefs.color_palette === "oled") patch.color_palette = "paper";
+      persistPreferences(patch);
+    }));
     $$("[data-pref-units]").forEach((b) => b.addEventListener("click", () => persistPreferences({ unit_system: b.dataset.prefUnits })));
     $$("[data-pref-calmode]").forEach((b) => b.addEventListener("click", () => persistPreferences({ calorie_display: b.dataset.prefCalmode })));
     $$("[data-pref-macromode]").forEach((b) => b.addEventListener("click", () => persistPreferences({ macro_display_mode: b.dataset.prefMacromode })));
 
+    $("#pref-show-hero")?.addEventListener("change", (e) => persistPreferences({ show_hero_deck: e.target.checked }));
+    $("#pref-show-vibe")?.addEventListener("change", (e) => persistPreferences({ show_vibe_strip: e.target.checked }));
+    $("#pref-show-tools")?.addEventListener("change", (e) => persistPreferences({ show_tools_grid: e.target.checked }));
     $("#pref-sidebar-collapsed")?.addEventListener("change", (e) => persistPreferences({ sidebar_collapsed: e.target.checked }));
     $("#pref-compact-mode")?.addEventListener("change", (e) => persistPreferences({ compact_mode: e.target.checked }));
     $("#pref-show-equation")?.addEventListener("change", (e) => persistPreferences({ show_equation_bar: e.target.checked }));
@@ -2645,7 +2886,7 @@
     });
     $("#test-reminder-btn")?.addEventListener("click", () => {
       if ("Notification" in window && Notification.permission === "granted") {
-        new Notification("AuraFit Reminder", { body: "Check your hydration & protein balance!" });
+        new Notification("FitNetics Reminder", { body: "Check your hydration & protein balance!" });
       } else {
         showToast("Reminder triggered — allow browser notifications for OS alerts.");
       }
@@ -2667,7 +2908,7 @@
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
-      a.download = `aurafit-backup-${state.selectedDate}.json`;
+      a.download = `fitnetics-backup-${state.selectedDate}.json`;
       a.click();
     });
     $("#export-csv-btn")?.addEventListener("click", () => {
@@ -2677,7 +2918,7 @@
         .then((b) => {
           const a = document.createElement("a");
           a.href = URL.createObjectURL(b);
-          a.download = `aurafit-diary-${state.selectedDate}.csv`;
+          a.download = `fitnetics-diary-${state.selectedDate}.csv`;
           a.click();
         });
     });

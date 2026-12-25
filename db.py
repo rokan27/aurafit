@@ -713,23 +713,23 @@ def ensure_initial_releases_and_settings(conn: sqlite3.Connection) -> None:
                 "https://github.com/rokan27/aurafit/releases/tag/v3.0.0", "", "published", now_iso
             ),
             (
-                "4.0.0", 17, "android", "direct_apk",
-                "AuraFit v4.0.0 — Security Hardening, Notifications & Play Readiness",
-                "Added RBAC Admin Console (/admin), TOTP MFA, Dietary Allergy Alerts, Update Manager & Play Store In-App Updates.",
+                "5.0.0", 18, "android", "direct_apk",
+                "FitNetics v5.0.0 — Editorial UI, 4 Themes & Play Store AAB",
+                "Rebranded to FitNetics with Paper/Cream/OLED/Sage themes, Weekly Wrapped stories, Vibe tracker, Share Card & Play Store AAB.",
                 "3.0.0", 0,
-                "https://github.com/rokan27/aurafit/releases/tag/v4.0.0", "", "published", now_iso
+                "https://github.com/rokan27/aurafit/releases/tag/v5.0.0", "", "published", now_iso
             ),
             (
-                "4.0.0", 17, "android", "play_store",
-                "AuraFit v4.0.0 — Google Play Release",
-                "Official Google Play update with dietary personalization, security hardening & performance tuning.",
+                "5.0.0", 18, "android", "play_store",
+                "FitNetics v5.0.0 — Google Play Release",
+                "FitNetics editorial UI with 4 customizable palettes, Weekly Wrapped, dietary personalization & Play In-App Updates.",
                 "3.0.0", 0,
                 "https://play.google.com/store/apps/details?id=com.aurafit.mobile", "", "published", now_iso
             ),
             (
-                "4.0.0", 17, "web", "web",
-                "AuraFit Web Platform v4.0.0",
-                "Production RBAC Admin Panel, In-App Notifications Center, Password Reset & Privacy Hub.",
+                "5.0.0", 18, "web", "web",
+                "FitNetics Web Platform v5.0.0",
+                "Editorial DayMark-inspired UI, 4 color palettes (Paper, Cream, OLED, Sage), Weekly Wrapped & RBAC Admin Console.",
                 "3.0.0", 0,
                 "/", "", "published", now_iso
             ),
@@ -752,8 +752,8 @@ def ensure_initial_releases_and_settings(conn: sqlite3.Connection) -> None:
             VALUES (?, ?, 'release', 'all', 'published', ?)
             """,
             (
-                "Welcome to AuraFit v4.0",
-                "Enjoy personalized allergy alerts, dietary meal preferences, multi-step onboarding, and instant sync notifications.",
+                "Welcome to FitNetics v5.0",
+                "Explore the new Paper, Cream, OLED & Sage themes, Daily Vibe tracker, Weekly Wrapped stories & Share Cards.",
                 now_iso,
             ),
         )
